@@ -4,9 +4,10 @@ Offline music generation on Android. One APK bundles
 [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (ACE-Step 1.5 in
 C++17/GGML) and talks to it over localhost HTTP. No Python, no PyTorch, no JNI.
 
-Status: **Phase 1** (build pipeline). The app currently opens to a backend
-probe that shows which engines (CPU, OpenCL, Vulkan) run on your phone. Generation lands in
-Phase 2. See [docs/PLAN.md](docs/PLAN.md).
+Status: **Phase 2**. Download the Mobile Fast Pack (3.5 GB) in Models, then
+describe a track in Create and hit Generate. Settings -> Diagnostics probes
+which backends (CPU, OpenCL, Vulkan) run on your phone. See
+[docs/PLAN.md](docs/PLAN.md).
 
 ## How it works
 

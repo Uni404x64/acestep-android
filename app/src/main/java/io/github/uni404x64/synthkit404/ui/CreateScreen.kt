@@ -220,7 +220,7 @@ fun CreateScreen(padding: PaddingValues, onOpenModels: () -> Unit) {
                             Icon(Icons.Filled.Casino, contentDescription = "Random BPM")
                         }
                         OutlinedTextField(timeSig, { timeSig = it.take(5) }, label = { Text("Time sig") },
-                            placeholder = { Text("4/4") }, singleLine = true, modifier = Modifier.weight(1f))
+                            placeholder = { Text("4") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(keyScale, { keyScale = it.take(20) }, label = { Text("Key") },

@@ -6,13 +6,14 @@ spec item turned into, and what is still open.
 
 ## Phase status
 
-- [ ] **Phase 1** (in progress) - scaffold, acestep.cpp submodule, NDK
+- [x] **Phase 1** - release v0.1.3 (2026-12-20) - scaffold, acestep.cpp submodule, NDK
       cross-compile with dynamic backends (CPU variants, OpenCL, Vulkan),
       signed APK + checksum + GitHub Release. The app's one screen probes each
       backend in an isolated subprocess.
 - [ ] **Phase 1.5** - OpenCL, only if it misses the Phase 1 timebox.
-- [ ] **Phase 2** - ModelManager + HF downloader + shared model folder,
-      EngineService, native client, Create screen, playback.
+- [ ] **Phase 2** (CI green, on-device test pending) - ModelManager + HF
+      downloader + shared model folder, EngineService, native client, Create
+      screen, playback. See "Phase 2 notes" below.
 - [ ] **Phase 3** - Library, Stage 1 Draft Editor, Cover/Repaint/Understand,
       LoRA picker.
 - [ ] **Phase 4** - Custom / Remote server, UI polish.
@@ -52,19 +53,19 @@ Not bundled, on purpose: Qualcomm's prebuilt Adreno binary kernel library
 
 | Spec item | Status |
 |---|---|
-| Default backend CPU, OpenCL / Vulkan opt-in | `EngineDefaults.BACKEND`; Settings toggles in Phase 2 |
+| Default backend CPU, OpenCL / Vulkan opt-in | Done: Settings -> Engine backend |
 | CPU threads 4 | `EngineDefaults.CPU_THREADS` -> `ACE_THREADS` (patch 0001) |
-| VAE `--vae-chunk 64 --vae-overlap 16` | `EngineDefaults`; passed by EngineService in Phase 2 |
-| Never `--keep-loaded` | Phase 2 EngineService |
+| VAE `--vae-chunk 64 --vae-overlap 16` | Done: passed on every launch, editable in Settings |
+| Never `--keep-loaded` | Done: EngineController never passes it |
 | Isolated backend probe | Done: `BackendProbe`, one subprocess per backend |
 | Only enabled backends get loaded | Done: `EngineEnv.backendDir` + `ACE_BACKEND_DIR` (patch 0001) |
 | `ADSP_LIBRARY_PATH`, `CDSP_LIBRARY_PATH`, `GGML_HEXAGON_POWER_MODE` | Done in `EngineEnv.environment` (power mode default `balanced`) |
 | Per-stage backend (LM on HTP, DiT/VAE on GPU) | Not possible upstream: ace-server has one `--device` for all stages. Needs an upstream change or a patch |
 | 16 KB page alignment | Done: `-Wl,-z,max-page-size=16384` + check in the build script |
 | `android:largeHeap="true"` | Done. Only grows the app's Java heap; ace-server is a separate native process and does not benefit |
-| OkHttp read/write timeout 0 | Phase 2 `MusicEngineClient` |
-| Battery optimization prompt | Phase 2 Settings (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) |
-| Shared model folder (survives reinstall) | Phase 2 ModelManager, SAF folder picker |
+| OkHttp read/write timeout 0 | Done: `AceStepNativeClient` |
+| Battery optimization prompt | Done: Settings -> Background renders |
+| Shared model folder (survives reinstall) | Done: Models -> "Use Download/SynthKit404" or Pick folder, with All files access |
 
 ## Verified against upstream source
 
@@ -79,3 +80,32 @@ See docs/api-notes.md. `/job` exists (async poll + cancel), `/synth` returns
    until then releases are signed with a cached debug key.
 3. Public or private? Obtainium needs public releases.
 4. Model picker reads the HF file list live (suggested), vs hardcoded names.
+
+## Phase 2 notes
+
+- **Engine:** `EngineController` launches `libace_server.so` on a free
+  loopback port with only the chosen backend loadable (`ACE_BACKEND_DIR`), so
+  CPU mode never touches a GPU driver. No `--device` flag: with CPU + one GPU
+  module present, ace-server picks the GPU. Settings changes restart it on the
+  next render. Output goes to a 400-line ring buffer (app paths replaced by
+  `<app>`) shown in Diagnostics.
+- **Service:** `EngineService` is a foreground service (dataSync, or
+  mediaProcessing on Android 15+) plus a partial wake lock, held while a
+  render or download runs. It stays up across back-to-back queued renders.
+- **Queue:** one worker. One-shot flow `/lm` (generate) -> `/synth` with the
+  LM's enriched request. Progress comes from log lines (`[LM-Phase2] ... total
+  codes` against duration x 5 Hz, `[DiT] Step x/y`). Cancel asks the server,
+  then kills the process after 5 s. A dead engine marks the job failed with
+  the log tail and offers Retry and Retry on CPU.
+- **Tracks:** `files/library/<timestamp>/` holds `track.mp3|wav`,
+  `request.json`, `stage1.json` (LM output with audio codes, for Phase 3
+  re-render), `latent.vae`, `meta.json`.
+- **Models:** file list, sizes and SHA-256 come live from the Hub API. Fast
+  pack 3.53 GB, Balanced 4.79 GB. Downloads are `<name>.part` + HTTP Range
+  resume, free-space check (+256 MB margin), SHA-256 verify, then rename.
+- **Shared folder:** ace-server opens models by path, so a shared folder needs
+  All files access (`MANAGE_EXTERNAL_STORAGE`). Fine for a sideloaded or
+  Obtainium app; Play Store would reject it.
+- **Not tested on a device yet.** Things to check first: OpenCL loading from
+  `/vendor/lib64` in the subprocess, the symlinked backend folder, a full
+  render on CPU, and model reads from the shared folder.

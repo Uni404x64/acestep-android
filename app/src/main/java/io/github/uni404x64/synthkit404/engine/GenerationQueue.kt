@@ -42,7 +42,8 @@ data class CreateRequest(
         put("duration", durationSec.toDouble())
         if (bpm > 0) put("bpm", bpm)
         if (keyScale.isNotBlank()) put("keyscale", keyScale)
-        if (timeSignature.isNotBlank()) put("timesignature", timeSignature)
+        // ACE-Step wants beats per bar ("4"), not "4/4".
+        if (timeSignature.isNotBlank()) put("timesignature", timeSignature.substringBefore('/').trim())
         if (vocalLanguage.isNotBlank()) put("vocal_language", vocalLanguage)
         put("seed", seed)
         put("inference_steps", steps)
@@ -149,8 +150,8 @@ class GenerationQueue(
         _jobs.update { list -> list.map { if (it.id == id) it.copy(state = st) else it } }
 
     private suspend fun runJob(id: Long) {
-        val job = _jobs.value.firstOrNull { it.id == id } ?: return
-        if (job.state !is GenState.Queued) return
+        val job = _jobs.value.firstOrNull { it.id == id }
+        if (job == null || job.state !is GenState.Queued) { maybeReleaseService(); return }
         currentLocalId = id
         cancelRequested = false
         val started = System.currentTimeMillis()
@@ -209,6 +210,16 @@ class GenerationQueue(
             currentRemoteId = null
             currentLocalId = -1
             engine.resetProgress()
+            maybeReleaseService()
+        }
+    }
+
+    /**
+     * Keep the foreground service across back-to-back queued jobs: once it
+     * stops, Android won't let a background app start it again.
+     */
+    private fun maybeReleaseService() {
+        if (_jobs.value.none { it.state is GenState.Queued }) {
             EngineService.release(context, EngineService.Reason.RENDER)
         }
     }

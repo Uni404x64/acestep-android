@@ -40,16 +40,18 @@ class EngineService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (reasons.isEmpty()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         val type = if (Build.VERSION.SDK_INT >= 35) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
+        // Always enter the foreground first: a service started with
+        // startForegroundService() that skips this is killed by the system.
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), type)
+        if (reasons.isEmpty()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SynthKit404:engine").apply {
