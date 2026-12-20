@@ -153,8 +153,19 @@ jobs:
       - name: Restore debug keystore
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-v1
+          path: .ci-signing/debug.keystore
+          key: ci-debug-keystore-v2
+
+      - name: Debug keystore
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-signing
+          if [ ! -f .ci-signing/debug.keystore ]; then
+            keytool -genkeypair -keystore .ci-signing/debug.keystore -storetype PKCS12 \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "CI_DEBUG_KEYSTORE=$PWD/.ci-signing/debug.keystore" >> "$GITHUB_ENV"
 
       - name: Assemble APK
         env:

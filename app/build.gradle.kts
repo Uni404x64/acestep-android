@@ -39,6 +39,16 @@ android {
     }
 
     signingConfigs {
+        // CI keeps one debug keystore in its cache (CI_DEBUG_KEYSTORE) so
+        // debug-signed releases share a signature and install as updates.
+        getByName("debug") {
+            System.getenv("CI_DEBUG_KEYSTORE")?.takeIf { file(it).exists() }?.let { path ->
+                storeFile = file(path)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (releaseKeystore != null) {
             create("release") {
                 storeFile = releaseKeystore
