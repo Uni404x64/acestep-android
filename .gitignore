@@ -1,0 +1,21 @@
+# Gradle / Android Studio
+.gradle/
+build/
+/local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Native build output (CI drops the .so files here)
+native/build/
+native/out/
+native/deps/
+app/src/main/jniLibs/
+
+# Signing material never goes in git
+*.jks
+*.keystore
+keystore.properties
+.ci-signing/

@@ -1,0 +1,237 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a GitHub Release with the APK"
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  NDK_VERSION: r27c
+  ANDROID_API: "29"
+
+jobs:
+  build-native:
+    name: native (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    # Vulkan is the experimental backend: a failure there must never block the
+    # CPU APK. The APK job picks up whichever variants succeeded.
+    continue-on-error: ${{ matrix.variant == 'vulkan' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, vulkan]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache key
+        id: key
+        run: |
+          ace_sha=$(git -C native/acestep.cpp rev-parse HEAD)
+          ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
+          echo "key=native-${{ matrix.variant }}-${NDK_VERSION}-api${ANDROID_API}-${ace_sha:0:12}-${ggml_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore native build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: native/out/${{ matrix.variant }}
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Install NDK
+        if: steps.cache.outputs.cache-hit != 'true'
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: false
+
+      - name: Host tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+
+      - name: Vulkan SDK (glslc)
+        if: matrix.variant == 'vulkan' && steps.cache.outputs.cache-hit != 'true'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: latest
+          install_runtime: false
+          cache: true
+          stripdown: true
+
+      - name: Vulkan and SPIR-V headers
+        if: matrix.variant == 'vulkan' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          prefix="$PWD/native/deps/prefix"
+          for repo in Vulkan-Headers SPIRV-Headers; do
+            git clone --depth 1 "https://github.com/KhronosGroup/$repo" "native/deps/$repo"
+            cmake -S "native/deps/$repo" -B "native/deps/$repo/build" -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release
+            cmake --install "native/deps/$repo/build"
+          done
+          spirv_cfg=$(dirname "$(find "$prefix" -name 'SPIRV-HeadersConfig.cmake' | head -1)")
+          glslc_bin="${VULKAN_SDK:-}/bin/glslc"
+          [ -x "$glslc_bin" ] || glslc_bin=$(command -v glslc)
+          "$glslc_bin" --version
+          {
+            echo "VULKAN_HEADERS_DIR=$prefix"
+            echo "SPIRV_HEADERS_DIR=$spirv_cfg"
+            echo "GLSLC=$glslc_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Build ace-server (${{ matrix.variant }})
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: bash native/build-android.sh ${{ matrix.variant }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.variant }}
+          path: native/out/${{ matrix.variant }}/
+          if-no-files-found: error
+          retention-days: 7
+
+  build-apk:
+    name: apk
+    needs: build-native
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch native binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native-artifacts
+
+      - name: Place binaries in jniLibs
+        run: |
+          set -euo pipefail
+          dest=app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$dest"
+          if [ ! -f native-artifacts/native-cpu/libace_server.so ]; then
+            echo "::error::CPU engine build missing, refusing to ship an APK without it"
+            exit 1
+          fi
+          cp native-artifacts/native-cpu/libace_server.so "$dest/"
+          if [ -f native-artifacts/native-vulkan/libace_server_vk.so ]; then
+            cp native-artifacts/native-vulkan/libace_server_vk.so "$dest/"
+          else
+            echo "::warning::Vulkan engine build missing, APK ships CPU only"
+          fi
+          ls -la "$dest"
+          cat native-artifacts/*/build-info-*.txt || true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      # Interim signing key, used only until the ACE_KEYSTORE_* secrets exist.
+      # It is generated once and kept in the Actions cache so successive
+      # builds share one signature and install as updates. It lives nowhere
+      # else: if the cache is evicted, the next build makes a new one and the
+      # app must be reinstalled once. Setting the real secrets ends this.
+      - name: Restore interim signing key
+        id: devkey
+        uses: actions/cache@v4
+        with:
+          path: .ci-signing
+          key: ci-dev-keystore-v1
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ACE_KEYSTORE_B64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.ACE_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ACE_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.ACE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "ACE_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+              echo "ACE_KEYSTORE_PASSWORD=$SECRET_STORE_PASSWORD"
+              echo "ACE_KEY_ALIAS=$SECRET_KEY_ALIAS"
+              echo "ACE_KEY_PASSWORD=$SECRET_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Signing with the release key from secrets"
+            exit 0
+          fi
+          echo "::warning::ACE_KEYSTORE_* secrets not set, signing with the interim CI key"
+          mkdir -p .ci-signing
+          if [ ! -f .ci-signing/dev.jks ]; then
+            pw=$(openssl rand -hex 24)
+            keytool -genkeypair -keystore .ci-signing/dev.jks -storetype PKCS12 \
+              -alias acestepdev -keyalg RSA -keysize 4096 -validity 36500 \
+              -storepass "$pw" -keypass "$pw" -dname "CN=ACE-Step Mobile dev, O=Uni404x64"
+            echo "$pw" > .ci-signing/pw
+          fi
+          pw=$(cat .ci-signing/pw)
+          echo "::add-mask::$pw"
+          {
+            echo "ACE_KEYSTORE_PATH=$PWD/.ci-signing/dev.jks"
+            echo "ACE_KEYSTORE_PASSWORD=$pw"
+            echo "ACE_KEY_ALIAS=acestepdev"
+            echo "ACE_KEY_PASSWORD=$pw"
+          } >> "$GITHUB_ENV"
+
+      - name: Assemble APK
+        run: gradle --no-daemon :app:assembleRelease -PversionCode=${{ github.run_number }}
+
+      - name: Signature fingerprint
+        run: |
+          sdk_bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$sdk_bt/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -E 'SHA-256|DN' || true
+
+      - name: Name and checksum
+        id: apk
+        run: |
+          set -euo pipefail
+          name="ace-step-mobile-v0.1.${{ github.run_number }}-arm64-v8a.apk"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/$name"
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          ls -la dist
+          cat dist/*.sha256
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "### APK" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$name\` ($(du -h "dist/$name" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/
+          if-no-files-found: error
+
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('Build {0}', github.run_number) }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          files: |
+            dist/*.apk
+            dist/*.sha256
