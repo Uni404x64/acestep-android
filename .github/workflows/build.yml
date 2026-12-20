@@ -3,14 +3,8 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
-    inputs:
-      release:
-        description: "Publish a GitHub Release with the APK"
-        type: boolean
-        default: false
 
 concurrency:
   group: build-${{ github.ref }}
@@ -22,18 +16,15 @@ permissions:
 env:
   NDK_VERSION: r27c
   ANDROID_API: "29"
+  # Backend switches. OpenCL has a two-attempt timebox: if it can't go green,
+  # set it to "0" so CPU + Vulkan ship, and revisit in Phase 1.5.
+  ENABLE_VULKAN: "1"
+  ENABLE_OPENCL: "1"
 
 jobs:
   build-native:
-    name: native (${{ matrix.variant }})
+    name: build-native
     runs-on: ubuntu-24.04
-    # Vulkan is the experimental backend: a failure there must never block the
-    # CPU APK. The APK job picks up whichever variants succeeded.
-    continue-on-error: ${{ matrix.variant == 'vulkan' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [cpu, vulkan]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,13 +35,14 @@ jobs:
         run: |
           ace_sha=$(git -C native/acestep.cpp rev-parse HEAD)
           ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
-          echo "key=native-${{ matrix.variant }}-${NDK_VERSION}-api${ANDROID_API}-${ace_sha:0:12}-${ggml_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**') }}" >> "$GITHUB_OUTPUT"
+          echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
+          echo "key=native-dl-${NDK_VERSION}-api${ANDROID_API}-vk${ENABLE_VULKAN}-cl${ENABLE_OPENCL}-${ace_sha:0:12}-${ggml_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore native build
         id: cache
         uses: actions/cache@v4
         with:
-          path: native/out/${{ matrix.variant }}
+          path: native/out
           key: ${{ steps.key.outputs.key }}
 
       - name: Install NDK
@@ -66,7 +58,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
 
       - name: Vulkan SDK (glslc)
-        if: matrix.variant == 'vulkan' && steps.cache.outputs.cache-hit != 'true'
+        if: env.ENABLE_VULKAN == '1' && steps.cache.outputs.cache-hit != 'true'
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: latest
@@ -75,7 +67,7 @@ jobs:
           stripdown: true
 
       - name: Vulkan and SPIR-V headers
-        if: matrix.variant == 'vulkan' && steps.cache.outputs.cache-hit != 'true'
+        if: env.ENABLE_VULKAN == '1' && steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           prefix="$PWD/native/deps/prefix"
@@ -94,50 +86,56 @@ jobs:
             echo "GLSLC=$glslc_bin"
           } >> "$GITHUB_ENV"
 
-      - name: Build ace-server (${{ matrix.variant }})
+      - name: Build ace-server + ggml backends
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: bash native/build-android.sh ${{ matrix.variant }}
+        run: bash native/build-android.sh
+
+      - name: Summary
+        run: |
+          {
+            echo "### Native build"
+            echo '```'
+            cat native/out/build-info.txt
+            ls -la native/out
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: native-${{ matrix.variant }}
-          path: native/out/${{ matrix.variant }}/
+          name: native-arm64-v8a
+          path: native/out/
           if-no-files-found: error
           retention-days: 7
 
   build-apk:
-    name: apk
+    name: build-apk
     needs: build-native
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: false
 
-      - name: Fetch native binaries
+      - name: Fetch native libs
         uses: actions/download-artifact@v4
         with:
-          pattern: native-*
-          path: native-artifacts
+          name: native-arm64-v8a
+          path: native-out
 
-      - name: Place binaries in jniLibs
+      - name: Place libs in jniLibs
+        id: native
         run: |
           set -euo pipefail
           dest=app/src/main/jniLibs/arm64-v8a
           mkdir -p "$dest"
-          if [ ! -f native-artifacts/native-cpu/libace_server.so ]; then
-            echo "::error::CPU engine build missing, refusing to ship an APK without it"
-            exit 1
-          fi
-          cp native-artifacts/native-cpu/libace_server.so "$dest/"
-          if [ -f native-artifacts/native-vulkan/libace_server_vk.so ]; then
-            cp native-artifacts/native-vulkan/libace_server_vk.so "$dest/"
-          else
-            echo "::warning::Vulkan engine build missing, APK ships CPU only"
-          fi
+          cp native-out/*.so "$dest/"
           ls -la "$dest"
-          cat native-artifacts/*/build-info-*.txt || true
+          backends=$(sed -n 's/^backends=//p' native-out/build-info.txt)
+          ace_sha=$(sed -n 's/^acestep_sha=//p' native-out/build-info.txt)
+          echo "backends=$backends" >> "$GITHUB_OUTPUT"
+          echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -148,76 +146,53 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      # Interim signing key, used only until the ACE_KEYSTORE_* secrets exist.
-      # It is generated once and kept in the Actions cache so successive
-      # builds share one signature and install as updates. It lives nowhere
-      # else: if the cache is evicted, the next build makes a new one and the
-      # app must be reinstalled once. Setting the real secrets ends this.
-      - name: Restore interim signing key
-        id: devkey
+      # Fallback signing key for PRs and until the ANDROID_KEYSTORE_* secrets
+      # exist: AGP's debug keystore, kept in the Actions cache so successive
+      # builds share one signature and install as updates. If the cache is
+      # ever evicted the next build gets a new key and needs one reinstall.
+      - name: Restore debug keystore
         uses: actions/cache@v4
         with:
-          path: .ci-signing
-          key: ci-dev-keystore-v1
-
-      - name: Signing key
-        env:
-          KEYSTORE_B64: ${{ secrets.ACE_KEYSTORE_B64 }}
-          SECRET_STORE_PASSWORD: ${{ secrets.ACE_KEYSTORE_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.ACE_KEY_ALIAS }}
-          SECRET_KEY_PASSWORD: ${{ secrets.ACE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -n "${KEYSTORE_B64:-}" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            {
-              echo "ACE_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
-              echo "ACE_KEYSTORE_PASSWORD=$SECRET_STORE_PASSWORD"
-              echo "ACE_KEY_ALIAS=$SECRET_KEY_ALIAS"
-              echo "ACE_KEY_PASSWORD=$SECRET_KEY_PASSWORD"
-            } >> "$GITHUB_ENV"
-            echo "Signing with the release key from secrets"
-            exit 0
-          fi
-          echo "::warning::ACE_KEYSTORE_* secrets not set, signing with the interim CI key"
-          mkdir -p .ci-signing
-          if [ ! -f .ci-signing/dev.jks ]; then
-            pw=$(openssl rand -hex 24)
-            keytool -genkeypair -keystore .ci-signing/dev.jks -storetype PKCS12 \
-              -alias acestepdev -keyalg RSA -keysize 4096 -validity 36500 \
-              -storepass "$pw" -keypass "$pw" -dname "CN=ACE-Step Mobile dev, O=Uni404x64"
-            echo "$pw" > .ci-signing/pw
-          fi
-          pw=$(cat .ci-signing/pw)
-          echo "::add-mask::$pw"
-          {
-            echo "ACE_KEYSTORE_PATH=$PWD/.ci-signing/dev.jks"
-            echo "ACE_KEYSTORE_PASSWORD=$pw"
-            echo "ACE_KEY_ALIAS=acestepdev"
-            echo "ACE_KEY_PASSWORD=$pw"
-          } >> "$GITHUB_ENV"
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
 
       - name: Assemble APK
-        run: gradle --no-daemon :app:assembleRelease -PversionCode=${{ github.run_number }}
-
-      - name: Signature fingerprint
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          sdk_bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$sdk_bt/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -E 'SHA-256|DN' || true
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set, release APK is signed with the cached debug key"
+            echo "SIGNING=debug key (release secrets not set yet)" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING=release key" >> "$GITHUB_ENV"
+          fi
+          gradle --no-daemon :app:assembleRelease
 
-      - name: Name and checksum
+      - name: Name, checksum, signature
         id: apk
         run: |
           set -euo pipefail
-          name="ace-step-mobile-v0.1.${{ github.run_number }}-arm64-v8a.apk"
+          name="synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a.apk"
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/$name"
           (cd dist && sha256sum "$name" > "$name.sha256")
-          ls -la dist
-          cat dist/*.sha256
+          sha=$(cut -d' ' -f1 "dist/$name.sha256")
+          size=$(du -h "dist/$name" | cut -f1)
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cert=$("$bt/apksigner" verify --print-certs "dist/$name" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "### APK" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`$name\` ($(du -h "dist/$name" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "size=$size" >> "$GITHUB_OUTPUT"
+          echo "cert=$cert" >> "$GITHUB_OUTPUT"
+          {
+            echo "### APK"
+            echo "- \`$name\` ($size)"
+            echo "- SHA-256: \`$sha\`"
+            echo "- Signed with: $SIGNING (cert SHA-256 \`$cert\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -225,13 +200,31 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      - name: Release notes
+        if: github.event_name != 'pull_request'
+        run: |
+          cat > dist/notes.md <<EOF
+          **Build #${GITHUB_RUN_NUMBER}**
+
+          - APK SHA-256: \`${{ steps.apk.outputs.sha }}\`
+          - acestep.cpp: \`${{ steps.native.outputs.ace_short }}\` ([ServeurpersoCom/acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp/commit/${{ steps.native.outputs.ace_short }}))
+          - Native backends: ${{ steps.native.outputs.backends }}
+          - Signing: ${SIGNING}
+          - arm64-v8a, Android 10+ (API 29)
+          EOF
+          sed -i 's/^          //' dist/notes.md
+          cat dist/notes.md
+
       - name: GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('build-{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('Build {0}', github.run_number) }}
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          tag_name: v0.1.${{ github.run_number }}
+          name: SynthKit 404 v0.1.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: false
+          make_latest: true
+          body_path: dist/notes.md
           files: |
-            dist/*.apk
-            dist/*.sha256
+            dist/${{ steps.apk.outputs.name }}
+            dist/${{ steps.apk.outputs.name }}.sha256

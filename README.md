@@ -1,18 +1,18 @@
-# ACE-Step Mobile
+# SynthKit 404
 
 Offline music generation on Android. One APK bundles
 [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (ACE-Step 1.5 in
 C++17/GGML) and talks to it over localhost HTTP. No Python, no PyTorch, no JNI.
 
-Status: **Phase 1** (build pipeline). The app currently opens to an engine
-check that proves the bundled engine runs on your phone. Generation lands in
+Status: **Phase 1** (build pipeline). The app currently opens to a backend
+probe that shows which engines (CPU, OpenCL, Vulkan) run on your phone. Generation lands in
 Phase 2. See [docs/PLAN.md](docs/PLAN.md).
 
 ## How it works
 
 - `native/acestep.cpp` (git submodule) is cross-compiled with the Android NDK
-  into a PIE executable shipped as `libace_server.so` (CPU) and
-  `libace_server_vk.so` (Vulkan, experimental).
+  into `libace_server.so` (a PIE executable) plus ggml backend modules loaded
+  at runtime: CPU (best variant for the SoC), OpenCL (Adreno), Vulkan.
 - Android extracts those to the app's native library directory, the one place
   an app may execute files from. The app launches the server with
   `ProcessBuilder`, bound to `127.0.0.1`.
@@ -29,18 +29,22 @@ Phase 2. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Building
 
-CI does everything (`.github/workflows/build.yml`): native builds for CPU and
-Vulkan, then a signed release APK plus `.sha256`. Run it with "Publish a
-GitHub Release" ticked, or push a `v*` tag, to get a release.
+CI does everything (`.github/workflows/build.yml`): `build-native` builds
+ace-server and the backends, `build-apk` signs the APK and, on every push to
+`main`, publishes release `v0.1.<run>` with the APK and its `.sha256`.
+
+Release signing uses four Actions secrets: `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+Without them the APK is signed with a debug key that CI keeps cached.
 
 Locally:
 
 ```bash
-git clone --recurse-submodules https://github.com/Uni404x64/ace-step-mobile
+git clone --recurse-submodules https://github.com/Uni404x64/acestep-android
 export ANDROID_NDK_HOME=/path/to/ndk/r27c
-bash native/build-android.sh cpu
+ENABLE_VULKAN=0 ENABLE_OPENCL=0 bash native/build-android.sh   # CPU only
 mkdir -p app/src/main/jniLibs/arm64-v8a
-cp native/out/cpu/libace_server.so app/src/main/jniLibs/arm64-v8a/
+cp native/out/*.so app/src/main/jniLibs/arm64-v8a/
 gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
 ```
 

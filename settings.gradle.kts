@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ace-step-mobile"
+rootProject.name = "synthkit404"
 include(":app")

@@ -1,59 +1,81 @@
 # Plan
 
-The master spec lives in the project chat (Uni's [FEATURE] message,
-2026-12-20). This file tracks where each phase stands and the decisions that
-are still open.
+The master spec lives in the project chat (Uni's [FEATURE] message plus three
+addenda, all 2026-12-20). This file tracks where each phase stands, what each
+spec item turned into, and what is still open.
 
 ## Phase status
 
-- [ ] **Phase 1** (in progress) - repo scaffold, acestep.cpp submodule, NDK cross-compile
-      CI (CPU + Vulkan), signed APK with checksum. The app's only screen is an
-      engine check that runs each bundled binary and lists the compute devices
-      ggml finds.
-- [ ] **Phase 2** - ModelManager + HF downloader, EngineService, native client,
-      Create screen, playback.
+- [ ] **Phase 1** (in progress) - scaffold, acestep.cpp submodule, NDK
+      cross-compile with dynamic backends (CPU variants, OpenCL, Vulkan),
+      signed APK + checksum + GitHub Release. The app's one screen probes each
+      backend in an isolated subprocess.
+- [ ] **Phase 1.5** - OpenCL, only if it misses the Phase 1 timebox.
+- [ ] **Phase 2** - ModelManager + HF downloader + shared model folder,
+      EngineService, native client, Create screen, playback.
 - [ ] **Phase 3** - Library, Stage 1 Draft Editor, Cover/Repaint/Understand,
       LoRA picker.
 - [ ] **Phase 4** - Custom / Remote server, UI polish.
+- [ ] **Phase 4.5** - Hexagon NPU: separate non-blocking `build-hexagon` job.
+- [ ] **Phase 5** (suggested) - Generic JSON-to-Audio HTTP profile.
 
-## How the engine ships
+## Identity
 
-Two executables, both packaged as `lib*.so` in `jniLibs/arm64-v8a` and
-extracted on install (`useLegacyPackaging = true`):
+- App: **SynthKit 404**, `io.github.uni404x64.synthkit404`
+- Repo: `Uni404x64/acestep-android` (created as `ace-step-mobile`; the rename
+  needs Uni, see open items)
+- Version: `versionCode = GITHUB_RUN_NUMBER`, `versionName = 0.1.<run>`, tag
+  `v0.1.<run>`, non-prerelease release per push to main, one APK + `.sha256`.
 
-| File | Backends | Role |
-|---|---|---|
-| `libace_server.so` | CPU (NEON, dotprod, fp16) | default |
-| `libace_server_vk.so` | CPU + Vulkan | opt-in experimental |
+## How the engine ships (GGML_BACKEND_DL)
 
-Two binaries instead of one so a bad mobile Vulkan driver can never take the
-CPU path down with it (ggml initializes every compiled backend at startup).
-The cost is APK size. Both are fully static apart from Android system libs.
+Everything lands in `jniLibs/arm64-v8a`, extracted on install
+(`useLegacyPackaging = true`), all 16 KB page aligned:
 
-## Verified against upstream source (spec's mandatory first step)
+| File | What |
+|---|---|
+| `libace_server.so` | ace-server executable |
+| `libggml.so`, `libggml-base.so`, `libc++_shared.so` | core + C++ runtime |
+| `libggml-cpu-android_armv8.0_1.so` ... `armv9.2_2.so` | CPU variants; ggml loads the best one the SoC supports (dotprod, fp16, i8mm, SVE, SME) |
+| `libggml-opencl.so` | Adreno OpenCL kernels; links the phone's own `libOpenCL.so` |
+| `libggml-vulkan.so` | cross-vendor GPU |
 
-See docs/api-notes.md. Highlights:
+Verified: the pinned ggml (`9b044a1`) already contains `ggml-opencl` and
+`ggml-hexagon`, so `GGML_SOURCE_DIR` stays on acestep.cpp's own ggml (no
+custom-op compatibility risk). acestep.cpp's CMake already handles DL mode
+(skips linking `MODULE_LIBRARY` backends) and calls `ggml_backend_load_all()`.
 
-- `/job` **does exist** (async: submit returns an id, poll `GET /job`,
-  fetch with `&result=1`, cancel with `POST /job?cancel=1`). The spec's queue
-  design is correct as written.
-- `/synth` returns `multipart/mixed` (audio + raw f32 latent per track).
-- No `--threads` flag upstream. No FLAC output.
+Not bundled, on purpose: Qualcomm's prebuilt Adreno binary kernel library
+(`GGML_OPENCL_USE_ADRENO_BIN_KERNELS=OFF`), because it is not MIT.
 
-## Open decisions for Uni (asked at the Phase 1 report)
+## Runtime guardrails and where they live
 
-These came from the coordinator's review of the spec; none is adopted yet.
+| Spec item | Status |
+|---|---|
+| Default backend CPU, OpenCL / Vulkan opt-in | `EngineDefaults.BACKEND`; Settings toggles in Phase 2 |
+| CPU threads 4 | `EngineDefaults.CPU_THREADS` -> `ACE_THREADS` (patch 0001) |
+| VAE `--vae-chunk 64 --vae-overlap 16` | `EngineDefaults`; passed by EngineService in Phase 2 |
+| Never `--keep-loaded` | Phase 2 EngineService |
+| Isolated backend probe | Done: `BackendProbe`, one subprocess per backend |
+| Only enabled backends get loaded | Done: `EngineEnv.backendDir` + `ACE_BACKEND_DIR` (patch 0001) |
+| `ADSP_LIBRARY_PATH`, `CDSP_LIBRARY_PATH`, `GGML_HEXAGON_POWER_MODE` | Done in `EngineEnv.environment` (power mode default `balanced`) |
+| Per-stage backend (LM on HTP, DiT/VAE on GPU) | Not possible upstream: ace-server has one `--device` for all stages. Needs an upstream change or a patch |
+| 16 KB page alignment | Done: `-Wl,-z,max-page-size=16384` + check in the build script |
+| `android:largeHeap="true"` | Done. Only grows the app's Java heap; ace-server is a separate native process and does not benefit |
+| OkHttp read/write timeout 0 | Phase 2 `MusicEngineClient` |
+| Battery optimization prompt | Phase 2 Settings (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`) |
+| Shared model folder (survives reinstall) | Phase 2 ModelManager, SAF folder picker |
 
-1. **Default backend:** CPU default, Vulkan opt-in "Experimental" with the
-   auto-fallback to CPU already in the spec.
-2. **VAE tiling default:** spec says `--vae-chunk 64 --vae-overlap 16`;
-   upstream default is 1024 / 64. Suggestion: start at 256 / 32 and add a
-   one-tap benchmark in Settings to tune it per phone.
-3. **Model picker:** read the HF repo file list live instead of hardcoding
-   names like `sftturbo50` / `xl-turbo`, with the Fast and Balanced packs as
-   presets on top.
-4. **Generic JSON-to-Audio HTTP profile:** move from Phase 4 to a Phase 5 so
-   Phase 4 can ship.
-5. **CPU thread count control:** needs a small `--threads` patch to ace-server.
-6. **Repo visibility:** private now. Obtainium and public releases need it
-   public.
+## Verified against upstream source
+
+See docs/api-notes.md. `/job` exists (async poll + cancel), `/synth` returns
+`multipart/mixed`, no FLAC output, no `--threads` flag (patched via env).
+
+## Open items for Uni
+
+1. Rename the repo to `acestep-android` in GitHub Settings (the API rename was
+   refused from here).
+2. Add the four `ANDROID_KEYSTORE_*` Actions secrets (also refused from here);
+   until then releases are signed with a cached debug key.
+3. Public or private? Obtainium needs public releases.
+4. Model picker reads the HF file list live (suggested), vs hardcoded names.

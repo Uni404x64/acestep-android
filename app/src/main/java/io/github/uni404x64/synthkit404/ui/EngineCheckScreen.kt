@@ -1,4 +1,4 @@
-package com.uni404x64.acestepmobile.ui
+package io.github.uni404x64.synthkit404.ui
 
 import android.app.ActivityManager
 import android.content.Context
@@ -40,18 +40,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.uni404x64.acestepmobile.BuildConfig
-import com.uni404x64.acestepmobile.engine.EngineBinaries
-import com.uni404x64.acestepmobile.engine.EngineVariant
-import com.uni404x64.acestepmobile.engine.ProbeResult
-import com.uni404x64.acestepmobile.ui.theme.Bad
-import com.uni404x64.acestepmobile.ui.theme.Ok
+import io.github.uni404x64.synthkit404.BuildConfig
+import io.github.uni404x64.synthkit404.engine.Backend
+import io.github.uni404x64.synthkit404.engine.BackendProbe
+import io.github.uni404x64.synthkit404.engine.EngineDefaults
+import io.github.uni404x64.synthkit404.engine.ProbeResult
+import io.github.uni404x64.synthkit404.ui.theme.Bad
+import io.github.uni404x64.synthkit404.ui.theme.Ok
 import kotlinx.coroutines.launch
 
 /**
- * Phase 1 screen: proves the bundled ace-server binaries execute on this
- * phone and shows which compute devices ggml can see. Phase 2 replaces this
- * with the Create screen and moves this into Settings -> Diagnostics.
+ * Phase 1 screen: proves the bundled ace-server executes on this phone and
+ * probes each backend in its own subprocess to show which compute devices
+ * ggml can use. Phase 2 replaces this with the Create screen and moves it to
+ * Settings -> Diagnostics.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,7 +68,7 @@ fun EngineCheckScreen() {
         if (running) return
         running = true
         scope.launch {
-            results = EngineVariant.entries.map { EngineBinaries.probe(context, it) }
+            results = Backend.entries.map { BackendProbe.probe(context, it) }
             running = false
         }
     }
@@ -78,7 +80,7 @@ fun EngineCheckScreen() {
             // Scaffold + TopAppBar consume the status bar inset, so nothing
             // draws under it (spec section 6).
             TopAppBar(
-                title = { Text("ACE-Step Mobile") },
+                title = { Text("SynthKit 404") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
@@ -101,33 +103,33 @@ fun EngineCheckScreen() {
                 Button(onClick = { runProbe() }, enabled = !running, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(Modifier.padding(4.dp))
-                    Text(if (running) "Checking engine..." else "Run engine check")
+                    Text(if (running) "Probing backends..." else "Probe backends again")
                 }
             }
-            items(results, key = { it.variant.name }) { r -> ProbeCard(r) }
+            items(results, key = { it.backend.name }) { r -> ProbeCard(r) }
+            item {
+                Section("Engine defaults") {
+                    KeyValue("Backend", EngineDefaults.BACKEND.label)
+                    KeyValue("CPU threads", EngineDefaults.CPU_THREADS.toString())
+                    KeyValue("VAE tiles", "${EngineDefaults.VAE_CHUNK} / ${EngineDefaults.VAE_OVERLAP}")
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun ProbeCard(r: ProbeResult) {
-    val ok = r.present && r.launched && r.devices.isNotEmpty()
-    Section(r.variant.label) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(
-                text = when {
-                    !r.present -> "Not bundled in this build"
-                    !r.launched -> "Failed to launch"
-                    ok -> "Runs on this phone"
-                    else -> "Launched, but no compute device found"
-                },
-                color = if (ok) Ok else if (!r.present) MaterialTheme.colorScheme.onSurfaceVariant else Bad,
-                fontWeight = FontWeight.SemiBold,
-            )
+    Section(r.backend.label) {
+        val (status, color) = when {
+            !r.bundled -> "Not in this build" to MaterialTheme.colorScheme.onSurfaceVariant
+            r.error != null -> "Could not launch" to Bad
+            r.crashed -> "Probe crashed (exit ${r.exitCode ?: "timeout"}), app is fine" to Bad
+            r.works -> "Works on this phone" to Ok
+            else -> "Loaded no device (driver missing?)" to MaterialTheme.colorScheme.onSurfaceVariant
         }
-        if (r.present) {
-            KeyValue("Binary size", "%.1f MB".format(r.sizeBytes / 1_048_576.0))
-        }
+        Text(status, color = color, fontWeight = FontWeight.SemiBold)
+        if (r.modules.isNotEmpty()) KeyValue("Modules", r.modules.size.toString())
         r.version?.let { KeyValue("acestep.cpp", it) }
         if (r.devices.isNotEmpty()) KeyValue("Devices", r.devices.joinToString(", "))
         r.error?.let { KeyValue("Error", it) }

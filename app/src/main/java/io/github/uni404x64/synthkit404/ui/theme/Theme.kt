@@ -1,4 +1,4 @@
-package com.uni404x64.acestepmobile.ui.theme
+package io.github.uni404x64.synthkit404.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography

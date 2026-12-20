@@ -1,115 +1,172 @@
 #!/usr/bin/env bash
-# Cross-compile acestep.cpp's ace-server for Android arm64-v8a.
+# Cross-compile acestep.cpp's ace-server and its ggml backends for Android
+# arm64-v8a, with dynamic backend loading (GGML_BACKEND_DL).
 #
-# Usage: native/build-android.sh <cpu|vulkan>
+# Usage: native/build-android.sh
 #
-# Output: native/out/<variant>/libace_server[_vk].so
-#   A stripped, fully static-libc++ PIE executable named like a shared lib so
-#   Android's package manager extracts it to nativeLibraryDir, the one place an
-#   app (targetSdk >= 29) is allowed to exec() from (SELinux W^X).
+# Output (native/out/), everything goes into app/src/main/jniLibs/arm64-v8a/:
+#   libace_server.so          ace-server, a PIE executable named like a lib so
+#                             Android extracts it to nativeLibraryDir, the one
+#                             place an app (targetSdk >= 29) may exec() from.
+#   libggml.so libggml-base.so  ggml core
+#   libggml-cpu-android_*.so  CPU variants (armv8.0 .. armv9.2); ggml scores
+#                             them at runtime and loads the best one the SoC
+#                             supports (dotprod, fp16, i8mm, SVE, SME)
+#   libggml-vulkan.so         when ENABLE_VULKAN=1
+#   libggml-opencl.so         when ENABLE_OPENCL=1 (Adreno kernels)
+#   libc++_shared.so          the NDK C++ runtime shared by all of the above
+#   build-info.txt            what was built, for the app's diagnostics
+#
+# A backend whose driver is missing (libOpenCL.so on non-Snapdragon phones)
+# fails to dlopen and is skipped; it never takes the CPU path down.
 #
 # Env:
 #   ANDROID_NDK_HOME   required, NDK r27+
 #   ANDROID_API        default 29 (matches app minSdk)
-#   ARM_ARCH           default armv8.2-a+dotprod+fp16 (every phone since ~2019)
-#   VULKAN_HEADERS_DIR vulkan variant: prefix holding include/vulkan/vulkan.hpp
-#   SPIRV_HEADERS_DIR  vulkan variant: dir holding SPIRV-HeadersConfig.cmake
-#   GLSLC              vulkan variant: host glslc binary
+#   ENABLE_VULKAN      1/0, default 1. Needs VULKAN_HEADERS_DIR,
+#                      SPIRV_HEADERS_DIR (dir with SPIRV-HeadersConfig.cmake), GLSLC
+#   ENABLE_OPENCL      1/0, default 1. Fetches OpenCL-Headers and builds the
+#                      OpenCL ICD loader to link against (not shipped: phones
+#                      provide their own libOpenCL.so)
 #
-# Upstream's buildtermux.sh is the starting point: plain CMake, Release.
-# Differences from it, and why:
-#   - no OpenBLAS (-DGGML_BLAS): not available for the NDK, ggml's NEON kernels
-#     cover the CPU path.
-#   - BUILD_SHARED_LIBS=OFF + c++_static: one self-contained binary per variant,
-#     nothing to dlopen at runtime.
-#   - GGML_OPENMP=OFF: avoids shipping libomp.so; ggml's own threadpool is used.
-#   - GGML_NATIVE=OFF + explicit ARM_ARCH: CI runs on x86, so tune for the target.
+# Starting point was upstream's buildtermux.sh (plain CMake Release). Changes:
+#   - no OpenBLAS: not available for the NDK; ggml's NEON kernels cover CPU
+#   - GGML_OPENMP=OFF: no libomp to ship; ggml's own threadpool is used
+#   - GGML_NATIVE=OFF + GGML_CPU_ALL_VARIANTS: CI is x86, tune per target SoC
+#   - 16 KB page alignment for Android 15+ devices
 set -euo pipefail
 
-VARIANT="${1:-cpu}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/acestep.cpp"
-BUILD="$HERE/build/$VARIANT"
-OUT="$HERE/out/$VARIANT"
+BUILD="$HERE/build/android"
+OUT="$HERE/out"
+DEPS="$HERE/deps"
 API="${ANDROID_API:-29}"
-ARM_ARCH="${ARM_ARCH:-armv8.2-a+dotprod+fp16}"
 NDK="${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to an NDK r27+ install}"
+ENABLE_VULKAN="${ENABLE_VULKAN:-1}"
+ENABLE_OPENCL="${ENABLE_OPENCL:-1}"
 JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
+LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+SYSROOT="$LLVM/sysroot"
 
 [ -f "$SRC/CMakeLists.txt" ] || { echo "acestep.cpp submodule missing: git submodule update --init --recursive" >&2; exit 1; }
 
-# Apply local patches (kept tiny, documented in native/patches/README.md).
+# Local patches (tiny, documented in native/patches/README.md).
 shopt -s nullglob
 for p in "$HERE"/patches/*.patch; do
   if git -C "$SRC" apply --check "$p" 2>/dev/null; then
     echo "[patch] applying $(basename "$p")"
     git -C "$SRC" apply "$p"
+  elif git -C "$SRC" apply --reverse --check "$p" 2>/dev/null; then
+    echo "[patch] $(basename "$p") already applied"
   else
-    echo "[patch] $(basename "$p") already applied or does not apply, skipping"
+    echo "[patch] $(basename "$p") does not apply to this acestep.cpp; update it" >&2
+    exit 1
   fi
 done
 shopt -u nullglob
 
+PAGE_FLAGS="-Wl,-z,max-page-size=16384"
 ARGS=(
   -S "$SRC" -B "$BUILD" -G Ninja
-  -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake"
+  -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN"
   -DANDROID_ABI=arm64-v8a
   -DANDROID_PLATFORM="android-$API"
-  -DANDROID_STL=c++_static
+  -DANDROID_STL=c++_shared
+  -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
   -DCMAKE_BUILD_TYPE=Release
-  -DBUILD_SHARED_LIBS=OFF
+  -DCMAKE_EXE_LINKER_FLAGS="$PAGE_FLAGS"
+  -DCMAKE_SHARED_LINKER_FLAGS="$PAGE_FLAGS"
+  -DCMAKE_MODULE_LINKER_FLAGS="$PAGE_FLAGS"
+  -DBUILD_SHARED_LIBS=ON
+  -DGGML_BACKEND_DL=ON
+  -DGGML_CPU_ALL_VARIANTS=ON
   -DGGML_NATIVE=OFF
-  -DGGML_CPU_ARM_ARCH="$ARM_ARCH"
   -DGGML_OPENMP=OFF
 )
+BACKENDS="CPU"
 
-case "$VARIANT" in
-  cpu)
-    BIN_NAME=libace_server.so
-    ;;
-  vulkan)
-    BIN_NAME=libace_server_vk.so
-    : "${VULKAN_HEADERS_DIR:?set VULKAN_HEADERS_DIR}"
-    : "${SPIRV_HEADERS_DIR:?set SPIRV_HEADERS_DIR}"
-    GLSLC="${GLSLC:-$(command -v glslc || true)}"
-    [ -x "$GLSLC" ] || { echo "glslc not found" >&2; exit 1; }
-    SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-    VK_LIB="$SYSROOT/usr/lib/aarch64-linux-android/$API/libvulkan.so"
-    [ -f "$VK_LIB" ] || { echo "libvulkan.so stub not found at $VK_LIB" >&2; exit 1; }
-    ARGS+=(
-      -DGGML_VULKAN=ON
-      -DVulkan_INCLUDE_DIR="$VULKAN_HEADERS_DIR/include"
-      -DVulkan_LIBRARY="$VK_LIB"
-      -DVulkan_GLSLC_EXECUTABLE="$GLSLC"
-      -DSPIRV-Headers_DIR="$SPIRV_HEADERS_DIR"
-    )
-    ;;
-  *)
-    echo "unknown variant: $VARIANT (use cpu or vulkan)" >&2; exit 1 ;;
-esac
+if [ "$ENABLE_VULKAN" = "1" ]; then
+  : "${VULKAN_HEADERS_DIR:?set VULKAN_HEADERS_DIR}"
+  : "${SPIRV_HEADERS_DIR:?set SPIRV_HEADERS_DIR}"
+  GLSLC="${GLSLC:-$(command -v glslc || true)}"
+  [ -x "$GLSLC" ] || { echo "glslc not found" >&2; exit 1; }
+  VK_LIB="$SYSROOT/usr/lib/aarch64-linux-android/$API/libvulkan.so"
+  [ -f "$VK_LIB" ] || { echo "libvulkan.so stub not found at $VK_LIB" >&2; exit 1; }
+  ARGS+=(
+    -DGGML_VULKAN=ON
+    -DVulkan_INCLUDE_DIR="$VULKAN_HEADERS_DIR/include"
+    -DVulkan_LIBRARY="$VK_LIB"
+    -DVulkan_GLSLC_EXECUTABLE="$GLSLC"
+    -DSPIRV-Headers_DIR="$SPIRV_HEADERS_DIR"
+  )
+  BACKENDS="$BACKENDS Vulkan"
+fi
 
-echo "[build] variant=$VARIANT api=$API arch=$ARM_ARCH ndk=$NDK"
+if [ "$ENABLE_OPENCL" = "1" ]; then
+  # Same recipe as llama.cpp's docs/backend/OPENCL.md for Android: Khronos
+  # headers + the ICD loader built with the NDK, only to link against.
+  mkdir -p "$DEPS"
+  [ -d "$DEPS/OpenCL-Headers" ] || git clone --depth 1 https://github.com/KhronosGroup/OpenCL-Headers "$DEPS/OpenCL-Headers"
+  [ -d "$DEPS/OpenCL-ICD-Loader" ] || git clone --depth 1 https://github.com/KhronosGroup/OpenCL-ICD-Loader "$DEPS/OpenCL-ICD-Loader"
+  cmake -S "$DEPS/OpenCL-ICD-Loader" -B "$DEPS/OpenCL-ICD-Loader/build" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$API" \
+    -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    -DOPENCL_ICD_LOADER_HEADERS_DIR="$DEPS/OpenCL-Headers"
+  cmake --build "$DEPS/OpenCL-ICD-Loader/build" -j "$JOBS"
+  ARGS+=(
+    -DGGML_OPENCL=ON
+    -DGGML_OPENCL_USE_ADRENO_KERNELS=ON
+    # Qualcomm's prebuilt binary kernel library is not MIT: keep it out.
+    -DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=OFF
+    -DGGML_OPENCL_ADRENO_BIN_KERNELS_FETCH=OFF
+    -DOpenCL_INCLUDE_DIR="$DEPS/OpenCL-Headers"
+    -DOpenCL_LIBRARY="$DEPS/OpenCL-ICD-Loader/build/libOpenCL.so"
+  )
+  BACKENDS="$BACKENDS OpenCL"
+fi
+
+echo "[build] api=$API backends=[$BACKENDS] ndk=$NDK"
 cmake "${ARGS[@]}"
-cmake --build "$BUILD" --target ace-server -j "$JOBS"
 
-mkdir -p "$OUT"
-STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-cp "$BUILD/ace-server" "$OUT/$BIN_NAME"
-"$STRIP" --strip-unneeded "$OUT/$BIN_NAME"
-chmod 755 "$OUT/$BIN_NAME"
+# Build ace-server plus every backend module (the DL backends are not link
+# dependencies of ace-server, so name them explicitly). Skips tests and the
+# other CLI tools.
+TARGETS=(ace-server)
+while IFS= read -r t; do TARGETS+=("$t"); done < <(
+  ninja -C "$BUILD" -t targets all | sed -nE 's#^(ggml-(cpu[^:/]*|vulkan|opencl)): .*#\1#p' | sort -u
+)
+echo "[build] targets: ${TARGETS[*]}"
+cmake --build "$BUILD" --target "${TARGETS[@]}" -j "$JOBS"
 
-# Record what was built so the APK can show it in its About/diagnostics.
+rm -rf "$OUT" && mkdir -p "$OUT"
+cp "$BUILD/ace-server" "$OUT/libace_server.so"
+cp "$BUILD"/libggml*.so "$OUT/"
+cp "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/"
+for f in "$OUT"/*.so; do "$LLVM/bin/llvm-strip" --strip-unneeded "$f"; done
+chmod 755 "$OUT/libace_server.so"
+
+# Every ELF must be 16 KB aligned (Android 15+ 16 KB page devices).
+bad=0
+for f in "$OUT"/*.so; do
+  align=$("$LLVM/bin/llvm-readelf" -lW "$f" | awk '$1=="LOAD"{print $NF; exit}')
+  if [ "$align" != "0x4000" ] && [ "$align" != "0x10000" ]; then
+    echo "[align] $(basename "$f") LOAD align $align (want 0x4000)" >&2; bad=1
+  fi
+done
+[ "$bad" = 0 ] || { echo "16 KB alignment check failed" >&2; exit 1; }
+
 {
-  echo "variant=$VARIANT"
   echo "acestep_sha=$(git -C "$SRC" rev-parse HEAD)"
   echo "ggml_sha=$(git -C "$SRC/ggml" rev-parse HEAD)"
   echo "android_api=$API"
-  echo "arm_arch=$ARM_ARCH"
-} > "$OUT/build-info-$VARIANT.txt"
+  echo "backends=$BACKENDS"
+  echo "patches=$(cd "$HERE/patches" && ls *.patch 2>/dev/null | tr '\n' ' ')"
+} > "$OUT/build-info.txt"
 
 echo "[build] done:"
 ls -la "$OUT"
-file "$OUT/$BIN_NAME" 2>/dev/null || true
-READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-echo "[build] dynamic deps:"
-"$READELF" -d "$OUT/$BIN_NAME" | grep NEEDED || true
+cat "$OUT/build-info.txt"
+echo "[build] ace-server needs:"
+"$LLVM/bin/llvm-readelf" -d "$OUT/libace_server.so" | grep NEEDED || true

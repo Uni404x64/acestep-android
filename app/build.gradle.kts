@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,24 +7,31 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-// CI passes -PversionCode=<GITHUB_RUN_NUMBER>; local builds fall back to 1.
-val ciVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+// Versioning: CI run number drives both (tag v0.1.<run>).
+val appVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
 
-// Release signing comes from env vars set by CI from Actions secrets.
-// Without them the release build is signed with the debug key so it still installs.
-val keystorePath: String? = System.getenv("ACE_KEYSTORE_PATH")
-val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+// Optional release signing from CI secrets. ANDROID_KEYSTORE_BASE64 is decoded
+// into the build dir. Without it (PRs, or before the secrets exist) the release
+// build falls back to the debug key; CI keeps that debug key in its cache so
+// successive builds still install as updates.
+val keystoreB64: String? = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeystore: File? = keystoreB64?.let { b64 ->
+    layout.buildDirectory.file("signing/release.jks").get().asFile.also { f ->
+        f.parentFile.mkdirs()
+        f.writeBytes(Base64.getMimeDecoder().decode(b64))
+    }
+}
 
 android {
-    namespace = "com.uni404x64.acestepmobile"
+    namespace = "io.github.uni404x64.synthkit404"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.uni404x64.acestepmobile"
+        applicationId = "io.github.uni404x64.synthkit404"
         minSdk = 29
         targetSdk = 35
-        versionCode = ciVersionCode
-        versionName = "0.1.$ciVersionCode"
+        versionCode = appVersionCode
+        versionName = "0.1.$appVersionCode"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -30,12 +39,12 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseKey) {
+        if (releaseKeystore != null) {
             create("release") {
-                storeFile = file(keystorePath!!)
-                storePassword = System.getenv("ACE_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ACE_KEY_ALIAS")
-                keyPassword = System.getenv("ACE_KEY_PASSWORD")
+                storeFile = releaseKeystore
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
             }
         }
     }
@@ -47,7 +56,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (hasReleaseKey) {
+            signingConfig = if (releaseKeystore != null) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
@@ -75,8 +84,8 @@ android {
             // can be exec()'d; this is the modern spelling of
             // android:extractNativeLibs="true".
             useLegacyPackaging = true
-            // The binaries are already stripped by native/build-android.sh.
-            keepDebugSymbols += "**/libace_server*.so"
+            // Everything in jniLibs is already stripped by native/build-android.sh.
+            keepDebugSymbols += "**/*.so"
         }
     }
 }

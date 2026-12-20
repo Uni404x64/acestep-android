@@ -1,6 +1,6 @@
 <resources>
     <!-- Compose draws everything; this only sets the window before first frame. -->
-    <style name="Theme.AceStepMobile" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.SynthKit404" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/obsidian</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

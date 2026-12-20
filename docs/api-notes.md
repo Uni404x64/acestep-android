@@ -30,7 +30,10 @@ ace-server --models <dir> [options]
 - Default memory policy is `EVICT_STRICT`: at most one model module resident;
   each job loads, runs, frees. That is what keeps peak RAM phone-sized.
 - **No `--threads` flag.** CPU threads = `hardware_concurrency() / 2`
-  (`src/backend.h`). A settings control needs a patch (see native/patches).
+  (`src/backend.h`). Our patch 0001 adds env `ACE_THREADS` and
+  `ACE_BACKEND_DIR` (see native/patches/README.md).
+- **One `--device` for every stage.** LM, DiT and VAE all run on the same
+  backend; per-stage placement would need an upstream change.
 - Handles SIGINT/SIGTERM: finishes the running job, drops pending, exits.
 
 ## Async job model (confirmed: /job exists)
