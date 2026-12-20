@@ -1,0 +1,235 @@
+package io.github.uni404x64.synthkit404.engine
+
+import android.content.Context
+import io.github.uni404x64.synthkit404.data.AppSettings
+import io.github.uni404x64.synthkit404.data.EngineSettings
+import io.github.uni404x64.synthkit404.models.ModelStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.TimeUnit
+
+sealed interface EngineState {
+    data object Stopped : EngineState
+    data object Starting : EngineState
+    data class Ready(val port: Int, val backend: Backend) : EngineState
+    /** The process died on its own (low-memory kill, driver crash, ...). */
+    data class Crashed(val exitCode: Int?, val tail: String) : EngineState
+    data class Failed(val message: String) : EngineState
+}
+
+/** Progress parsed from ace-server's log lines. */
+data class EngineProgress(val stage: String, val step: Int = 0, val total: Int = 0) {
+    val fraction: Float? get() = if (total > 0) (step.toFloat() / total).coerceIn(0f, 1f) else null
+}
+
+/**
+ * Owns the local ace-server process: picks a free loopback port, launches the
+ * bundled binary with mobile-safe flags and only the chosen backend loadable,
+ * keeps a ring buffer of its output for the diagnostics console, and notices
+ * when it dies.
+ *
+ * Flags: --vae-chunk/--vae-overlap from settings (default 64/16), never
+ * --keep-loaded (ace-server then loads one model at a time and frees it, which
+ * keeps peak RAM phone-sized), optional --no-fa and --clamp-fp16.
+ */
+class EngineController(
+    private val context: Context,
+    private val settings: AppSettings,
+    private val models: ModelStore,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
+
+    private val _state = MutableStateFlow<EngineState>(EngineState.Stopped)
+    val state: StateFlow<EngineState> = _state.asStateFlow()
+
+    private val _progress = MutableStateFlow<EngineProgress?>(null)
+    val progress: StateFlow<EngineProgress?> = _progress.asStateFlow()
+
+    private val ring = ArrayDeque<String>()
+    private val _log = MutableStateFlow<List<String>>(emptyList())
+    /** Last lines of ace-server output (sanitized: no app paths). */
+    val log: StateFlow<List<String>> = _log.asStateFlow()
+
+    @Volatile private var process: Process? = null
+    @Volatile private var startedWith: EngineSettings? = null
+    @Volatile private var expectedExit = false
+    private var client: MusicEngineClient? = null
+
+    /** Returns a client for a running engine, starting or restarting it if needed. */
+    suspend fun ensureRunning(): MusicEngineClient = lock.withLock {
+        val s = settings.value
+        val st = _state.value
+        val p = process
+        if (st is EngineState.Ready && p != null && p.isAlive && sameLaunch(startedWith, s)) {
+            return@withLock client!!
+        }
+        stopLocked()
+        startLocked(s)
+    }
+
+    suspend fun stop() = lock.withLock { stopLocked() }
+
+    /** Kill now (used by Cancel when the server does not let go, and to reclaim RAM). */
+    suspend fun kill() = lock.withLock { stopLocked(force = true) }
+
+    fun resetProgress() { _progress.value = null }
+
+    private fun sameLaunch(a: EngineSettings?, b: EngineSettings): Boolean =
+        a != null && a.backend == b.backend && a.threads == b.threads && a.vaeChunk == b.vaeChunk &&
+            a.vaeOverlap == b.vaeOverlap && a.noFlashAttention == b.noFlashAttention &&
+            a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir
+
+    private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
+        _state.value = EngineState.Starting
+        val bin = EngineEnv.serverBinary(context)
+        if (!bin.exists()) fail("ace-server is missing from this build")
+        val modelDir = models.dir()
+        if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Models.")
+        val missing = models.missingRoles()
+        if (missing.isNotEmpty()) fail("Missing models: ${missing.joinToString { it.label }}. Download them in Models.")
+
+        val port = freePort()
+        val backendDir = EngineEnv.backendDir(context, setOf(s.backend))
+        val args = mutableListOf(
+            bin.absolutePath,
+            "--models", modelDir.absolutePath,
+            "--adapters", models.adaptersDir.absolutePath,
+            "--host", "127.0.0.1",
+            "--port", port.toString(),
+            "--vae-chunk", s.vaeChunk.toString(),
+            "--vae-overlap", s.vaeOverlap.toString(),
+        )
+        if (s.noFlashAttention) args += "--no-fa"
+        if (s.clampFp16) args += "--clamp-fp16"
+
+        appendLog("[app] starting engine: backend=${s.backend.id} threads=${s.threads} vae=${s.vaeChunk}/${s.vaeOverlap} port=$port")
+        val pb = ProcessBuilder(args).redirectErrorStream(true).directory(context.cacheDir)
+        pb.environment().putAll(EngineEnv.environment(context, backendDir, threads = s.threads))
+        val proc = try { pb.start() } catch (t: Throwable) { fail("Could not launch ace-server: ${t.message}") }
+        process = proc
+        expectedExit = false
+        startedWith = s
+        startReader(proc)
+
+        val c = AceStepNativeClient("http://127.0.0.1:$port")
+        val deadline = System.currentTimeMillis() + 60_000
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive) {
+                val tail = _log.value.takeLast(15).joinToString("\n")
+                process = null
+                _state.value = EngineState.Crashed(runCatching { proc.exitValue() }.getOrNull(), tail)
+                throw EngineHttpException(-1, "Engine exited during startup")
+            }
+            if (c.health()) {
+                client = c
+                _state.value = EngineState.Ready(port, s.backend)
+                return@withContext c
+            }
+            delay(250)
+        }
+        stopLocked(force = true)
+        fail("Engine did not answer within 60 s")
+    }
+
+    private fun fail(msg: String): Nothing {
+        _state.value = EngineState.Failed(msg)
+        throw IllegalStateException(msg)
+    }
+
+    private fun stopLocked(force: Boolean = false) {
+        val p = process ?: run { if (_state.value !is EngineState.Crashed) _state.value = EngineState.Stopped; return }
+        expectedExit = true
+        process = null
+        client = null
+        if (force) {
+            p.destroyForcibly()
+        } else {
+            p.destroy() // SIGTERM: ace-server finishes cleanly
+            if (!p.waitFor(3, TimeUnit.SECONDS)) p.destroyForcibly()
+        }
+        runCatching { p.waitFor(2, TimeUnit.SECONDS) }
+        appendLog("[app] engine stopped")
+        _state.value = EngineState.Stopped
+    }
+
+    private fun startReader(proc: Process) {
+        Thread({
+            runCatching {
+                proc.inputStream.bufferedReader().forEachLine { line -> onLine(line) }
+            }
+            val code = runCatching { proc.waitFor() }.getOrNull()
+            if (!expectedExit && process === proc) {
+                process = null
+                client = null
+                val tail = _log.value.takeLast(15).joinToString("\n")
+                appendLog("[app] engine exited unexpectedly (code $code)")
+                _state.value = EngineState.Crashed(code, tail)
+            }
+        }, "ace-server-reader").apply { isDaemon = true; start() }
+    }
+
+    private val lmStep = Regex("""\[LM-Phase2\] Step (\d+).*?(\d+) total codes""")
+    private val lm1Step = Regex("""\[LM-Phase1\] Step (\d+)""")
+    private val ditStep = Regex("""\[DiT\] Step (\d+)/(\d+)""")
+
+    private fun onLine(raw: String) {
+        appendLog(raw)
+        ditStep.find(raw)?.let {
+            _progress.value = EngineProgress("Synthesizing", it.groupValues[1].toInt(), it.groupValues[2].toInt())
+            return
+        }
+        lmStep.find(raw)?.let {
+            // Phase 2 of the LM writes 5 audio codes per second of music.
+            val expected = expectedCodes
+            _progress.value = EngineProgress("Composing", it.groupValues[2].toInt(), expected)
+            return
+        }
+        lm1Step.find(raw)?.let { _progress.value = EngineProgress("Writing lyrics and metadata"); return }
+        when {
+            raw.contains("[VAE]") -> _progress.value = EngineProgress("Decoding audio")
+            raw.contains("[Load]") && _progress.value == null -> _progress.value = EngineProgress("Loading model")
+        }
+    }
+
+    /** Set by the queue so LM progress can show a fraction (duration x 5 Hz). */
+    @Volatile var expectedCodes: Int = 0
+
+    private fun appendLog(line: String) {
+        val clean = sanitize(line)
+        synchronized(ring) {
+            ring.addLast(clean)
+            while (ring.size > 400) ring.removeFirst()
+            _log.value = ring.toList()
+        }
+    }
+
+    private val appPaths = listOfNotNull(
+        context.applicationInfo.nativeLibraryDir,
+        context.filesDir.absolutePath,
+        context.cacheDir.absolutePath,
+        context.getExternalFilesDir(null)?.absolutePath,
+    )
+
+    private fun sanitize(line: String): String {
+        var out = line
+        for (p in appPaths) out = out.replace(p, "<app>")
+        return out
+    }
+
+    private fun freePort(): Int =
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+    /** Last lines for an error report. */
+    fun tail(n: Int = 15): String = _log.value.takeLast(n).joinToString("\n")
+}

@@ -1,0 +1,211 @@
+package io.github.uni404x64.synthkit404.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.uni404x64.synthkit404.SynthKitApp
+import io.github.uni404x64.synthkit404.engine.Backend
+import io.github.uni404x64.synthkit404.engine.EngineDefaults
+import io.github.uni404x64.synthkit404.engine.EngineState
+import kotlinx.coroutines.launch
+
+private val SELECTABLE = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
+    val app = SynthKitApp.instance
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val s by app.settings.state.collectAsStateWithLifecycle()
+    val engine by app.engine.state.collectAsStateWithLifecycle()
+    var batteryOk by remember { mutableStateOf(isIgnoringBattery(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { batteryOk = isIgnoringBattery(context) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(padding),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item { Text("Settings", style = MaterialTheme.typography.headlineSmall) }
+
+        item {
+            Panel("Engine backend") {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SELECTABLE.forEachIndexed { i, b ->
+                        SegmentedButton(
+                            selected = s.backend == b,
+                            onClick = { app.settings.update { it.copy(backend = b) } },
+                            shape = SegmentedButtonDefaults.itemShape(i, SELECTABLE.size),
+                        ) { Text(b.label.substringBefore(" ")) }
+                    }
+                }
+                Text(
+                    "CPU is the safe default. OpenCL (Adreno) and Vulkan are opt-in: if one crashes, " +
+                        "the failed render offers Retry on CPU. Diagnostics shows which ones load on this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                KeyValue("Engine", engineText(engine))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { scope.launch { app.engine.kill() } }) { Text("Stop engine") }
+                    OutlinedButton(onClick = onOpenDiagnostics) { Text("Diagnostics") }
+                }
+            }
+        }
+
+        item {
+            Panel("Performance") {
+                Text("CPU threads: ${s.threads}")
+                Slider(
+                    value = s.threads.toFloat(),
+                    onValueChange = { v -> app.settings.update { it.copy(threads = v.toInt()) } },
+                    valueRange = 1f..8f, steps = 6,
+                )
+                Text(
+                    "Default ${EngineDefaults.CPU_THREADS}: keeps work on the big cores and the phone cooler.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                NumberRow(
+                    "VAE chunk", s.vaeChunk, "VAE overlap", s.vaeOverlap,
+                    onA = { v -> app.settings.update { it.copy(vaeChunk = v.coerceIn(16, 2048)) } },
+                    onB = { v -> app.settings.update { it.copy(vaeOverlap = v.coerceIn(0, 256)) } },
+                )
+                TextButton(onClick = {
+                    app.settings.update { it.copy(vaeChunk = EngineDefaults.VAE_CHUNK, vaeOverlap = EngineDefaults.VAE_OVERLAP) }
+                }) { Text("Reset VAE to ${EngineDefaults.VAE_CHUNK} / ${EngineDefaults.VAE_OVERLAP}") }
+            }
+        }
+
+        item {
+            Panel("Debug") {
+                ToggleRow("Disable flash attention (--no-fa)", s.noFlashAttention) { v ->
+                    app.settings.update { it.copy(noFlashAttention = v) }
+                }
+                ToggleRow("Clamp to FP16 range (--clamp-fp16)", s.clampFp16) { v ->
+                    app.settings.update { it.copy(clampFp16 = v) }
+                }
+                Text(
+                    "Changes apply on the next render; the engine restarts by itself.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        item {
+            Panel("Background renders") {
+                if (batteryOk) {
+                    Text("Battery optimization is off for SynthKit 404, so Doze won't stop a render.")
+                } else {
+                    Text("Battery optimization can pause long renders when the screen is off.")
+                    Button(onClick = { requestIgnoreBattery(context) }) { Text("Turn off battery optimization") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumberRow(la: String, a: Int, lb: String, b: Int, onA: (Int) -> Unit, onB: (Int) -> Unit) {
+    var ta by remember(a) { mutableStateOf(a.toString()) }
+    var tb by remember(b) { mutableStateOf(b.toString()) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(ta, { ta = it.filter(Char::isDigit).take(4); ta.toIntOrNull()?.let(onA) },
+            label = { Text(la) }, singleLine = true, modifier = Modifier.weight(1f),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        OutlinedTextField(tb, { tb = it.filter(Char::isDigit).take(4); tb.toIntOrNull()?.let(onB) },
+            label = { Text(lb) }, singleLine = true, modifier = Modifier.weight(1f),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked = value, onCheckedChange = onChange)
+    }
+}
+
+private fun engineText(st: EngineState): String = when (st) {
+    EngineState.Stopped -> "Stopped (starts on Generate)"
+    EngineState.Starting -> "Starting..."
+    is EngineState.Ready -> "Running on ${st.backend.label}"
+    is EngineState.Crashed -> "Crashed (exit ${st.exitCode ?: "?"})"
+    is EngineState.Failed -> st.message
+}
+
+private fun isIgnoringBattery(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+@SuppressLint("BatteryLife") // sideloaded music renderer: long jobs are the whole point
+private fun requestIgnoreBattery(context: Context) {
+    val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+    runCatching { context.startActivity(i) }
+        .onFailure { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+}
+
+/** Engine log console for Diagnostics. */
+@Composable
+fun EngineConsole() {
+    val app = SynthKitApp.instance
+    val log by app.engine.log.collectAsStateWithLifecycle()
+    var lines by remember { mutableIntStateOf(40) }
+    Panel("Engine log") {
+        if (log.isEmpty()) Text("Nothing yet. The engine starts on the first Generate.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            log.takeLast(lines).joinToString("\n"),
+            fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (log.size > lines) TextButton(onClick = { lines += 100 }) { Text("Show more") }
+    }
+}

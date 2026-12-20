@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "phase-*"]
   pull_request:
   workflow_dispatch:
 
@@ -200,8 +200,9 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # Releases only from main; phase-* branches build and upload artifacts.
       - name: Release notes
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           cat > dist/notes.md <<EOF
           **Build #${GITHUB_RUN_NUMBER}**
@@ -216,7 +217,7 @@ jobs:
           cat dist/notes.md
 
       - name: GitHub Release
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.1.${{ github.run_number }}
