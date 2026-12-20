@@ -150,7 +150,8 @@ chmod 755 "$OUT/libace_server.so"
 # Every ELF must be 16 KB aligned (Android 15+ 16 KB page devices).
 bad=0
 for f in "$OUT"/*.so; do
-  align=$("$LLVM/bin/llvm-readelf" -lW "$f" | awk '$1=="LOAD"{print $NF; exit}')
+  # awk must read all input: LLVM tools exit 74 on a broken pipe (pipefail)
+  align=$("$LLVM/bin/llvm-readelf" -lW "$f" | awk '$1=="LOAD" && !seen {print $NF; seen=1}')
   if [ "$align" != "0x4000" ] && [ "$align" != "0x10000" ]; then
     echo "[align] $(basename "$f") LOAD align $align (want 0x4000)" >&2; bad=1
   fi
