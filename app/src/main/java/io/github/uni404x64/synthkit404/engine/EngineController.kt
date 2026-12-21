@@ -89,7 +89,8 @@ class EngineController(
     private fun sameLaunch(a: EngineSettings?, b: EngineSettings): Boolean =
         a != null && a.backend == b.backend && a.threads == b.threads && a.vaeChunk == b.vaeChunk &&
             a.vaeOverlap == b.vaeOverlap && a.noFlashAttention == b.noFlashAttention &&
-            a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir
+            a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir &&
+            a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf
 
     private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
         _state.value = EngineState.Starting
@@ -114,9 +115,17 @@ class EngineController(
         if (s.noFlashAttention) args += "--no-fa"
         if (s.clampFp16) args += "--clamp-fp16"
 
-        appendLog("[app] starting engine: backend=${s.backend.id} threads=${s.threads} vae=${s.vaeChunk}/${s.vaeOverlap} port=$port")
+        appendLog(
+            "[app] starting engine: backend=${s.backend.id} threads=${s.threads} vae=${s.vaeChunk}/${s.vaeOverlap} port=$port" +
+                if (s.backend == Backend.HEXAGON) " hexagon_power=${s.hexagonPowerMode} hostbuf=${if (s.hexagonHostBuf) 1 else 0}" else "",
+        )
         val pb = ProcessBuilder(args).redirectErrorStream(true).directory(context.cacheDir)
-        pb.environment().putAll(EngineEnv.environment(context, backendDir, threads = s.threads))
+        pb.environment().putAll(
+            EngineEnv.environment(
+                context, backendDir, threads = s.threads,
+                hexagonPowerMode = s.hexagonPowerMode, hexagonHostBuf = s.hexagonHostBuf,
+            ),
+        )
         val proc = try { pb.start() } catch (t: Throwable) { fail("Could not launch ace-server: ${t.message}") }
         process = proc
         expectedExit = false

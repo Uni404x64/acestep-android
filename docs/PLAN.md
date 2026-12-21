@@ -162,3 +162,25 @@ unchanged apart from extra real request fields.
   button on its header.
 - app/src/test/.../ByobTest.kt covers the spec's verification list and runs
   in CI before assembling.
+
+## Phase 4.5: Snapdragon acceleration pack (2026-12-21)
+
+- CI job `build-hexagon` (non-blocking) runs native/build-hexagon.sh inside
+  Qualcomm's toolchain image ghcr.io/snapdragon-toolchain/arm64-android:v0.8,
+  pinned to the digest in upstream llama.cpp's ggml-hexagon/toolchain.json
+  (NDK r29, Hexagon SDK 6.7, tools 21). It builds only libggml-hexagon.so
+  and the libggml-htp-v73..v85.so skels from the same pinned ggml, plus that
+  NDK's libc++_shared.so (newer, backward compatible). build-apk merges
+  them when present and checks every NEEDED entry resolves.
+- OpenCL stays in build-native with Adreno source kernels; the Qualcomm
+  binary kernels stay off (MIT-clean repo).
+- Runtime env: ADSP/CDSP_LIBRARY_PATH = nativeDir;/vendor/dsp/cdsp;
+  /system/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/dsp,
+  GGML_HEXAGON_POWER_MODE (default high_performance) and GGML_HEXAGON_HOSTBUF
+  from Engine settings.
+- ace-server has a single --device for every stage, so no NPU-LM + GPU-DiT
+  hybrid. The pinned ggml-hexagon has HTP kernels for Q8_0, Q4_0 and
+  K-quants (repack for Q4_K/Q5_K/Q6_K); the repo's only "NPU-native" DiT is
+  turbo Q8_0 (no Q4_0 DiT exists there).
+- Licensing note: the HTP skels are built with Qualcomm's Hexagon SDK
+  toolchain; nothing from the SDK is committed to this repo.

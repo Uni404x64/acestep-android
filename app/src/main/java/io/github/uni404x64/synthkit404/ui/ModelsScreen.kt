@@ -240,6 +240,25 @@ fun ModelsScreen(padding: PaddingValues) {
         }
 
         item {
+            val npuDit = ModelCatalog.NPU_DIT
+            val rf = remote?.firstOrNull { it.name == npuDit }
+            Panel("NPU-friendly DiT (Q8_0)") {
+                Text(
+                    "For the Hexagon NPU: ${npuDit.removeSuffix(".gguf")}. Q8_0 is the NPU's native format. " +
+                        "The repo has no Q4_0 DiT. Bigger than the default Q5_K_M (2.5 vs 1.7 GB), so it needs more RAM.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (rf != null) {
+                    FileRow(rf, rf.name in localNames, dl.files[rf.name], onGet = { app.downloader.start(listOf(rf)) })
+                }
+                if (npuDit in localNames && settings.ditModel != npuDit) {
+                    TextButton(onClick = { app.settings.update { it.copy(ditModel = npuDit) } }) { Text("Use it as the DiT") }
+                }
+            }
+        }
+
+        item {
             Panel("All files in the repo") {
                 TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Hide" else "Show ${remote?.size ?: 0} files") }
                 if (showAll) {

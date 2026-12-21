@@ -70,6 +70,9 @@ object ModelCatalog {
         ),
     )
 
+    /** Turbo DiT in the NPU's native Q8_0 (there is no Q4_0 DiT in the repo). */
+    const val NPU_DIT = "acestep-v15-turbo-Q8_0.gguf"
+
     fun pack(id: String) = PACKS.firstOrNull { it.id == id } ?: PACKS.first()
 
     /** The DiT the next render will ask for: the picked file, else the pack's. */

@@ -83,6 +83,9 @@ fun OutputPanel() {
                                 if (job.backend != Backend.CPU) {
                                     GhostButton("Retry on CPU", onClick = { app.queue.retry(job, onCpu = true) }, modifier = Modifier.weight(1f))
                                 }
+                                if (job.backend == Backend.HEXAGON) {
+                                    GhostButton("Retry on OpenCL", onClick = { app.queue.retryOn(job, Backend.OPENCL) }, modifier = Modifier.weight(1f))
+                                }
                             }
                             TextButton(onClick = { showLog = !showLog }) { Text(if (showLog) "Hide log" else "Show log") }
                             if (showLog) DimText(st.diagnostics, mono = true)

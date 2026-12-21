@@ -96,6 +96,12 @@ class GenerationQueue(
     }
 
     /** Retry a failed job, optionally on CPU (after a GPU driver crash or OOM). */
+    /** Retry on a specific backend (e.g. OpenCL after an NPU failure) and make it the default. */
+    fun retryOn(job: GenJob, backend: Backend) {
+        settings.update { it.copy(backend = backend) }
+        submit(job.request, backend)
+    }
+
     fun retry(job: GenJob, onCpu: Boolean) {
         if (onCpu) settings.update { it.copy(backend = Backend.CPU) }
         submit(job.request, if (onCpu) Backend.CPU else null)

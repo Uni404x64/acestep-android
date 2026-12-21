@@ -44,6 +44,8 @@
           its LD_LIBRARY_PATH instead; see engine/EngineEnv.kt.
         -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <!-- FastRPC client for the Hexagon NPU backend (Snapdragon only). -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
 
         <activity
             android:name=".MainActivity"

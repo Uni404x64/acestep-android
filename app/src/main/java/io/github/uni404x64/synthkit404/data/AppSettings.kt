@@ -21,6 +21,8 @@ data class EngineSettings(
     /** Preferred model file names; empty = let ace-server take the first it finds. */
     val lmModel: String = "",
     val ditModel: String = "",
+    val hexagonPowerMode: String = EngineDefaults.HEXAGON_POWER_MODE,
+    val hexagonHostBuf: Boolean = EngineDefaults.HEXAGON_HOSTBUF,
 )
 
 class AppSettings(context: Context) {
@@ -50,6 +52,9 @@ class AppSettings(context: Context) {
             packId = prefs.getString("pack", d.packId) ?: d.packId,
             lmModel = prefs.getString("lm_model", "") ?: "",
             ditModel = prefs.getString("dit_model", "") ?: "",
+            hexagonPowerMode = prefs.getString("hex_power", null)
+                ?.takeIf { it in EngineDefaults.HEXAGON_POWER_MODES } ?: d.hexagonPowerMode,
+            hexagonHostBuf = prefs.getBoolean("hex_hostbuf", d.hexagonHostBuf),
         )
     }
 
@@ -65,6 +70,8 @@ class AppSettings(context: Context) {
             .putString("pack", s.packId)
             .putString("lm_model", s.lmModel)
             .putString("dit_model", s.ditModel)
+            .putString("hex_power", s.hexagonPowerMode)
+            .putBoolean("hex_hostbuf", s.hexagonHostBuf)
             .apply()
     }
 }

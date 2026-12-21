@@ -48,10 +48,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
 import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineDefaults
+import io.github.uni404x64.synthkit404.engine.EngineEnv
 import io.github.uni404x64.synthkit404.engine.EngineState
 import kotlinx.coroutines.launch
 
-private val SELECTABLE = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN)
+private val BASE_BACKENDS = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,6 +63,10 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     val engine by app.engine.state.collectAsStateWithLifecycle()
     var batteryOk by remember { mutableStateOf(isIgnoringBattery(context)) }
+    // Hexagon shows up only when this APK carries the NPU backend.
+    val selectable = remember {
+        BASE_BACKENDS + listOfNotNull(Backend.HEXAGON.takeIf { EngineEnv.bundledModules(context, it).isNotEmpty() })
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { batteryOk = isIgnoringBattery(context) }
 
     LazyColumn(
@@ -73,17 +78,20 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
         item {
             Panel("Engine backend") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SELECTABLE.forEachIndexed { i, b ->
+                    selectable.forEachIndexed { i, b ->
                         SegmentedButton(
                             selected = s.backend == b,
                             onClick = { app.settings.update { it.copy(backend = b) } },
-                            shape = SegmentedButtonDefaults.itemShape(i, SELECTABLE.size),
+                            shape = SegmentedButtonDefaults.itemShape(i, selectable.size),
                         ) { Text(b.label.substringBefore(" ")) }
                     }
                 }
                 Text(
-                    "CPU is the safe default. OpenCL (Adreno) and Vulkan are opt-in: if one crashes, " +
-                        "the failed render offers Retry on CPU. Diagnostics shows which ones load on this phone.",
+                    "CPU is the safe default. OpenCL (Adreno), Vulkan" +
+                        (if (selectable.contains(Backend.HEXAGON)) " and Hexagon NPU" else "") +
+                        " are opt-in: if one crashes, the failed render offers Retry on CPU. " +
+                        "Diagnostics shows which ones actually load on this phone. One backend runs every stage " +
+                        "(ace-server has a single --device), so there's no NPU-LM + GPU-DiT split yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -91,6 +99,42 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { scope.launch { app.engine.kill() } }) { Text("Stop engine") }
                     OutlinedButton(onClick = onOpenDiagnostics) { Text("Diagnostics") }
+                }
+            }
+        }
+
+        if (s.backend == Backend.HEXAGON) {
+            item {
+                Panel("Hexagon NPU") {
+                    Text("Power mode", style = MaterialTheme.typography.bodyMedium)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        EngineDefaults.HEXAGON_POWER_MODES.forEachIndexed { i, m ->
+                            SegmentedButton(
+                                selected = s.hexagonPowerMode == m,
+                                onClick = { app.settings.update { it.copy(hexagonPowerMode = m) } },
+                                shape = SegmentedButtonDefaults.itemShape(i, EngineDefaults.HEXAGON_POWER_MODES.size),
+                            ) {
+                                Text(
+                                    when (m) {
+                                        "balanced" -> "Balanced"
+                                        "high_performance" -> "High"
+                                        else -> "Sustained"
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    ToggleRow("Shared host buffers (GGML_HEXAGON_HOSTBUF)", s.hexagonHostBuf) { v ->
+                        app.settings.update { it.copy(hexagonHostBuf = v) }
+                    }
+                    Text(
+                        "Turn host buffers off if an older driver fails with memory-mapping (IOVA) errors. " +
+                            "The NPU runs Q8_0 natively; this ggml also has HTP kernels for Q4_0 and K-quants " +
+                            "like the default turbo Q5_K_M. If the DiT is slow on the NPU, try turbo Q8_0 in Models, " +
+                            "or run it on OpenCL.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
