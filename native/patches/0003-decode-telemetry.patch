@@ -1,0 +1,58 @@
+diff --git a/src/pipeline-synth-ops.cpp b/src/pipeline-synth-ops.cpp
+index 821c47a..b2114bc 100644
+--- a/src/pipeline-synth-ops.cpp
++++ b/src/pipeline-synth-ops.cpp
+@@ -13,6 +13,7 @@
+ #include "vae-enc.h"
+ 
+ #include <charconv>
++#include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -24,6 +25,25 @@ static const int FRAMES_PER_SECOND = 25;
+ static const int FRAMES_PER_CODE   = 5;      // 25 Hz latent frames per 5 Hz audio code
+ static const int MAX_LATENT_FRAMES = 15000;  // frames of the silence latent, 600 s
+ 
++// SynthKit 404 telemetry (native/patches/0003): one stderr line of buffer
++// stats, so a silent or broken render shows which stage produced it.
++static void ace_telemetry(const char * tag, const float * x, size_t n) {
++    double sq = 0.0;
++    float  mn = INFINITY, mx = -INFINITY;
++    size_t nan_n = 0, inf_n = 0;
++    for (size_t i = 0; i < n; i++) {
++        float v = x[i];
++        if (std::isnan(v)) { nan_n++; continue; }
++        if (std::isinf(v)) { inf_n++; continue; }
++        if (v < mn) mn = v;
++        if (v > mx) mx = v;
++        sq += (double) v * v;
++    }
++    size_t ok = n - nan_n - inf_n;
++    fprintf(stderr, "[Telemetry] %s: n=%zu min=%.6g max=%.6g rms=%.6g nan=%zu inf=%zu\n", tag, n,
++            ok ? mn : 0.0f, ok ? mx : 0.0f, ok ? std::sqrt(sq / (double) ok) : 0.0, nan_n, inf_n);
++}
++
+ // Locale immune scalar reader. std::from_chars handles ints on every stdlib
+ // and floats on every stdlib except libc++ before v20 (AppleClang ships an
+ // old libc++). There we hand roll a tiny C locale parser supporting decimal
+@@ -872,6 +892,7 @@ int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*c
+         }
+     }
+ 
++    ace_telemetry("DiT latents", s.output.data(), s.output.size());
+     debug_dump_2d(&s.dbg, "dit_output", s.output.data(), s.T, s.Oc);
+     return 0;
+ }
+@@ -929,6 +950,11 @@ int ops_vae_decode(const AceSynth * ctx,
+             continue;
+         }
+         fprintf(stderr, "[VAE-Decode Batch%d] Decode: %.1f ms\n", b, s.timer.ms());
++        {
++            char tag[48];
++            snprintf(tag, sizeof(tag), "VAE audio batch%d", b);
++            ace_telemetry(tag, audio.data(), (size_t) 2 * T_audio);
++        }
+ 
+         if (b == 0) {
+             debug_dump_2d(&s.dbg, "vae_audio", audio.data(), 2, T_audio);

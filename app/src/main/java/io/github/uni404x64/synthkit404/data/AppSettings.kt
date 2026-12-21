@@ -23,12 +23,16 @@ data class EngineSettings(
     val ditModel: String = "",
     val hexagonPowerMode: String = EngineDefaults.HEXAGON_POWER_MODE,
     val hexagonHostBuf: Boolean = EngineDefaults.HEXAGON_HOSTBUF,
-    /** int8 (upstream default) | fp16 | fp32: NPU matmul / attention / activation precision. */
+    /** int8 (upstream default) | fp16 | fp32 | hvx: NPU matmul / attention / activation precision. */
     val hexagonPrecision: String = EngineDefaults.HEXAGON_PRECISION,
     /** GGML_HEXAGON_OPFILTER regex: ops matching it stay on the CPU. Blank = none. */
     val hexagonOpFilter: String = "",
     /** Run the audio decoder (VAE) on the CPU when a GPU/NPU backend is picked. */
     val vaeOnCpu: Boolean = EngineDefaults.VAE_ON_CPU,
+    /** Run the 5 Hz LM on the CPU when a GPU/NPU backend is picked (ACE_CPU_STAGES=LM). */
+    val lmOnCpu: Boolean = false,
+    /** --no-batch-cfg: run CFG's cond and uncond passes separately (LM + DiT) instead of as a batch of 2. */
+    val noBatchCfg: Boolean = false,
 )
 
 class AppSettings(context: Context) {
@@ -46,6 +50,7 @@ class AppSettings(context: Context) {
 
     private fun load(): EngineSettings {
         val d = EngineSettings()
+        migrate()
         return EngineSettings(
             backend = prefs.getString("backend", null)
                 ?.let { id -> Backend.entries.firstOrNull { it.id == id } } ?: d.backend,
@@ -65,7 +70,22 @@ class AppSettings(context: Context) {
                 ?.takeIf { it in EngineDefaults.HEXAGON_PRECISIONS } ?: d.hexagonPrecision,
             hexagonOpFilter = prefs.getString("hex_opfilter", "") ?: "",
             vaeOnCpu = prefs.getBoolean("vae_on_cpu", d.vaeOnCpu),
+            lmOnCpu = prefs.getBoolean("lm_on_cpu", d.lmOnCpu),
+            noBatchCfg = prefs.getBoolean("no_batch_cfg", d.noBatchCfg),
         )
+    }
+
+    /**
+     * v2 (v0.1.2x): FP16 lowering rendered silence on the NPU, so a saved
+     * "fp16" (the old default, written by any settings save) moves to the
+     * new "fp32" default once. Picking FP16 again afterwards sticks.
+     */
+    private fun migrate() {
+        val v = prefs.getInt("settings_version", 1)
+        if (v >= SETTINGS_VERSION) return
+        val e = prefs.edit()
+        if (v < 2 && prefs.getString("hex_precision", null) == "fp16") e.putString("hex_precision", "fp32")
+        e.putInt("settings_version", SETTINGS_VERSION).apply()
     }
 
     private fun save(s: EngineSettings) {
@@ -85,6 +105,13 @@ class AppSettings(context: Context) {
             .putString("hex_precision", s.hexagonPrecision)
             .putString("hex_opfilter", s.hexagonOpFilter)
             .putBoolean("vae_on_cpu", s.vaeOnCpu)
+            .putBoolean("lm_on_cpu", s.lmOnCpu)
+            .putBoolean("no_batch_cfg", s.noBatchCfg)
+            .putInt("settings_version", SETTINGS_VERSION)
             .apply()
+    }
+
+    companion object {
+        const val SETTINGS_VERSION = 2
     }
 }

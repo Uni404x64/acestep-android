@@ -1,6 +1,8 @@
 package io.github.uni404x64.synthkit404.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +54,7 @@ import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineDefaults
 import io.github.uni404x64.synthkit404.engine.EngineEnv
 import io.github.uni404x64.synthkit404.engine.EngineState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val BASE_BACKENDS = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN)
@@ -91,7 +96,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                         (if (selectable.contains(Backend.HEXAGON)) " and Hexagon NPU" else "") +
                         " are opt-in: if one crashes, the failed render offers Retry on CPU. " +
                         "Diagnostics shows which ones actually load on this phone. One backend runs every stage " +
-                        "(ace-server has a single --device), so there's no NPU-LM + GPU-DiT split yet.",
+                        "(ace-server has a single --device), except the stages you keep on the CPU below.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -102,6 +107,15 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     Text(
                         "Keeps the most precision-sensitive stage on the CPU (adds a few seconds). " +
                             "Turn off only to test whether this GPU/NPU decodes audio cleanly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ToggleRow("Run the song planner (LM) on CPU", s.lmOnCpu) { v ->
+                        app.settings.update { it.copy(lmOnCpu = v) }
+                    }
+                    Text(
+                        "If tracks come out longer than asked (the LM never stops and runs to its cap), " +
+                            "the LM is misbehaving on this GPU/NPU. This keeps it on the CPU and leaves the DiT accelerated.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -142,12 +156,14 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                                 selected = s.hexagonPrecision == m,
                                 onClick = { app.settings.update { it.copy(hexagonPrecision = m) } },
                                 shape = SegmentedButtonDefaults.itemShape(i, EngineDefaults.HEXAGON_PRECISIONS.size),
-                            ) { Text(when (m) { "int8" -> "INT8"; "fp16" -> "FP16"; else -> "FP32 act." }) }
+                            ) { Text(when (m) { "int8" -> "INT8"; "fp16" -> "FP16"; "hvx" -> "HVX"; else -> "FP32 act." }) }
                         }
                     }
                     Text(
-                        "INT8 is ggml's LLM default (fastest, can turn music into noise). FP16 is the app default. " +
-                            "FP32 act. also keeps activations in FP32: slowest, cleanest.",
+                        "INT8 is ggml's LLM default (fastest, can turn music into noise). FP16 also lowers " +
+                            "activations to FP16, which rendered silence on an 8 Elite. FP32 act. (default) keeps " +
+                            "activations in FP32. HVX skips the HMX matrix unit and uses only the vector cores: " +
+                            "slower, rules out HMX as the cause.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -207,6 +223,9 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                 }
                 ToggleRow("Clamp to FP16 range (--clamp-fp16)", s.clampFp16) { v ->
                     app.settings.update { it.copy(clampFp16 = v) }
+                }
+                ToggleRow("Split CFG passes (--no-batch-cfg)", s.noBatchCfg) { v ->
+                    app.settings.update { it.copy(noBatchCfg = v) }
                 }
                 Text(
                     "Changes apply on the next render; the engine restarts by itself.",
@@ -277,14 +296,30 @@ fun EngineConsole() {
     val app = SynthKitApp.instance
     val log by app.engine.log.collectAsStateWithLifecycle()
     var lines by remember { mutableIntStateOf(40) }
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(copied) { if (copied != null) { delay(2500); copied = null } }
     Panel("Engine log") {
         if (log.isEmpty()) Text("Nothing yet. The engine starts on the first Generate.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            log.takeLast(lines).joinToString("\n"),
-            fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (log.isNotEmpty()) {
+            Button(
+                onClick = {
+                    val all = log.joinToString("\n")
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("SynthKit 404 engine log", all))
+                    copied = log.size
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(copied?.let { "Copied $it lines" } ?: "Copy logs (all ${log.size} lines)") }
+        }
+        SelectionContainer {
+            Text(
+                log.takeLast(lines).joinToString("\n"),
+                fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (log.size > lines) TextButton(onClick = { lines += 100 }) { Text("Show more") }
     }
 }

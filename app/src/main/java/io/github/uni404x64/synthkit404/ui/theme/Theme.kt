@@ -1,5 +1,6 @@
 package io.github.uni404x64.synthkit404.ui.theme
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -105,8 +106,8 @@ fun buildPalette(ui: UiState): Palette {
             green = hex("#3ddc84"),
             red = hex("#ff4757"),
             yellow = hex("#ffc107"),
-            text = o("text", hex("#d8d8e4")),
-            text2 = o("text2", hex("#8b90a8")),
+            text = o("text", hex("#e4e4ee")),
+            text2 = o("text2", hex("#9aa0b8")),
             text3 = hex("#4a4e68"),
         )
     } else {
@@ -168,7 +169,11 @@ fun AppTheme(palette: Palette, content: @Composable () -> Unit) {
         labelSmall = base.labelSmall.copy(fontSize = 12.sp),
     )
     CompositionLocalProvider(LocalPalette provides palette) {
-        MaterialTheme(colorScheme = scheme, typography = type, content = content)
+        MaterialTheme(colorScheme = scheme, typography = type) {
+            // Text outside a Surface (e.g. on glass panels) otherwise falls back
+            // to black, which is invisible in dark mode.
+            CompositionLocalProvider(LocalContentColor provides palette.text, content = content)
+        }
     }
 }
 

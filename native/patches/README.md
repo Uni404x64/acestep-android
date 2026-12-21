@@ -27,3 +27,18 @@ buffers, so mixing devices is safe. The app sets `VAE,VAE-Enc` when a GPU or
 NPU backend is picked (Phone Settings → Engine → "Run the audio decoder (VAE)
 on CPU"), because the VAE is the most precision-sensitive stage and cheap on
 CPU. No-op when unset.
+
+## 0003-decode-telemetry.patch
+
+Diagnostics only, in `src/pipeline-synth-ops.cpp`. After the DiT finishes
+(`ops_dit_generate`) and after each VAE decode (`ops_vae_decode`), ace-server
+prints one line of buffer stats:
+
+```
+[Telemetry] DiT latents: n=... min=... max=... rms=... nan=... inf=...
+[Telemetry] VAE audio batch0: n=... min=... max=... rms=... nan=... inf=...
+```
+
+A silent render then shows which stage went wrong: NaN/Inf or all-zero
+latents point at the DiT, clean latents with dead audio point at the VAE.
+Costs one pass over each buffer. Drop it once the NPU path is settled.

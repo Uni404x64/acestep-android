@@ -58,6 +58,7 @@ class EngineController(
     val progress: StateFlow<EngineProgress?> = _progress.asStateFlow()
 
     private val ring = ArrayDeque<String>()
+    private val LOG_LINES = 2000 // a full render log fits, so Copy logs gets all of it
     private val _log = MutableStateFlow<List<String>>(emptyList())
     /** Last lines of ace-server output (sanitized: no app paths). */
     val log: StateFlow<List<String>> = _log.asStateFlow()
@@ -92,7 +93,7 @@ class EngineController(
             a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir &&
             a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf &&
             a.hexagonPrecision == b.hexagonPrecision && a.hexagonOpFilter == b.hexagonOpFilter &&
-            a.vaeOnCpu == b.vaeOnCpu
+            a.vaeOnCpu == b.vaeOnCpu && a.lmOnCpu == b.lmOnCpu && a.noBatchCfg == b.noBatchCfg
 
     private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
         _state.value = EngineState.Starting
@@ -116,10 +117,12 @@ class EngineController(
         )
         if (s.noFlashAttention) args += "--no-fa"
         if (s.clampFp16) args += "--clamp-fp16"
+        if (s.noBatchCfg) args += "--no-batch-cfg"
 
         appendLog(
             "[app] starting engine: backend=${s.backend.id} threads=${s.threads} vae=${s.vaeChunk}/${s.vaeOverlap} port=$port" +
-                if (s.backend == Backend.HEXAGON) " hexagon_power=${s.hexagonPowerMode} hostbuf=${if (s.hexagonHostBuf) 1 else 0}" else "",
+                (if (s.backend == Backend.HEXAGON) " hexagon_power=${s.hexagonPowerMode} hostbuf=${if (s.hexagonHostBuf) 1 else 0} precision=${s.hexagonPrecision}" else "") +
+                (args.filter { it.startsWith("--no-") || it == "--clamp-fp16" }.takeIf { it.isNotEmpty() }?.joinToString(" ", prefix = " flags=") ?: ""),
         )
         val pb = ProcessBuilder(args).redirectErrorStream(true).directory(context.cacheDir)
         pb.environment().putAll(
@@ -224,7 +227,7 @@ class EngineController(
         val clean = sanitize(line)
         synchronized(ring) {
             ring.addLast(clean)
-            while (ring.size > 400) ring.removeFirst()
+            while (ring.size > LOG_LINES) ring.removeFirst()
             _log.value = ring.toList()
         }
     }

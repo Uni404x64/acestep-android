@@ -33,7 +33,7 @@ fun Panel(title: String, content: @Composable () -> Unit) {
 fun KeyValue(key: String, value: String) {
     Row(Modifier.fillMaxWidth()) {
         Text(key, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.4f))
-        Text(value, modifier = Modifier.weight(0.6f))
+        Text(value, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(0.6f))
     }
 }
 

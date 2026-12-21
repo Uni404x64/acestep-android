@@ -36,14 +36,19 @@ object EngineDefaults {
     /**
      * NPU precision. ggml-hexagon's own default is W8A8 integer HMX for
      * matmul and attention plus F32->F16 lowering of activations, which is
-     * tuned for LLMs. Music diffusion is far more precision-sensitive, so
-     * the app defaults to FP16 HMX.
+     * tuned for LLMs. Music diffusion is far more precision-sensitive:
+     * on an S25 (8 Elite), FP16 lowering (OPLOWER=1) rendered pure silence,
+     * while FP16 HMX with FP32 activations ("fp32") gave real audio. So
+     * "fp32" is the default. "hvx" skips the HMX matrix unit entirely.
      */
-    const val HEXAGON_PRECISION = "fp16"
-    val HEXAGON_PRECISIONS = listOf("int8", "fp16", "fp32")
+    const val HEXAGON_PRECISION = "fp32"
+    val HEXAGON_PRECISIONS = listOf("int8", "fp16", "fp32", "hvx")
 
     /** The VAE (snake activations, big F32 convs) is the most precision-sensitive stage and cheap on CPU. */
     const val VAE_ON_CPU = true
+
+    /** backend_init label of the 5 Hz LM (qwen3-lm.h), for ACE_CPU_STAGES. */
+    const val LM_STAGE = "LM"
 }
 
 /**
@@ -59,13 +64,20 @@ object EngineEnv {
      */
     fun acceleratorEnv(s: io.github.uni404x64.synthkit404.data.EngineSettings): Map<String, String> {
         val env = LinkedHashMap<String, String>()
-        if (s.backend != Backend.CPU && s.vaeOnCpu) env["ACE_CPU_STAGES"] = "VAE,VAE-Enc"
+        if (s.backend != Backend.CPU) {
+            val cpuStages = buildList {
+                if (s.lmOnCpu) add(EngineDefaults.LM_STAGE)
+                if (s.vaeOnCpu) { add("VAE"); add("VAE-Enc") }
+            }
+            if (cpuStages.isNotEmpty()) env["ACE_CPU_STAGES"] = cpuStages.joinToString(",")
+        }
         if (s.backend == Backend.HEXAGON) {
-            // 3 = INT8 W8A8 HMX, 2 = FP16 HMX (both fall back HVX -> CPU per op).
+            // 3 = INT8 W8A8 HMX, 2 = FP16 HMX, 1 = HVX only (each falls back HVX -> CPU per op).
             val (mm, fa, lower) = when (s.hexagonPrecision) {
                 "int8" -> Triple("3", "3", "1")
-                "fp32" -> Triple("2", "2", "0")
-                else -> Triple("2", "2", "1")
+                "fp16" -> Triple("2", "2", "1")
+                "hvx" -> Triple("1", "1", "0")
+                else -> Triple("2", "2", "0") // fp32
             }
             env["GGML_HEXAGON_MM_SELECT"] = mm
             env["GGML_HEXAGON_FA_SELECT"] = fa
