@@ -55,7 +55,7 @@ gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
   for this project only.
 - **Release APKs** also bundle compiled third-party components: acestep.cpp,
   ggml, cpp-httplib, yyjson, minimp3, LLVM libc++, AndroidX/Compose/Media3,
-  OkHttp, Kotlin libraries, and (in builds that include the NPU backend) the
+  OkHttp, Kotlin libraries, and (only in the separate NPU build, see below) the
   Qualcomm Hexagon acceleration modules `libggml-hexagon.so` /
   `libggml-htp-v*.so`, which are compiled in CI with Qualcomm's Hexagon SDK
   toolchain and are **not** covered by this project's MIT license. Nothing
@@ -63,6 +63,11 @@ gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
   Full list, licenses and required notices:
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (also inside the app:
   📱 Phone Settings → Setup → Licenses & Third-Party Notices).
+- **Two downloads per build:** `v0.1.N` is the main release (CPU, OpenCL,
+  Vulkan; MIT throughout). `npu-v0.1.N` is a prerelease with the same app plus
+  the Hexagon NPU backend (`…-arm64-v8a-npu.apk`). Same package and signature,
+  so you can switch between them without reinstalling. In Obtainium, track
+  prereleases and filter APKs by `npu` to follow the NPU build.
 - **Model weights** are not in the APK. The app downloads them when you ask,
   from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF),
   under their own licenses: ACE-Step 1.5 (MIT) and Qwen3-Embedding-0.6B

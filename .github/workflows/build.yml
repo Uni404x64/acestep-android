@@ -203,37 +203,27 @@ jobs:
           name: native-hexagon
           path: hexagon-out
 
-      - name: Place libs in jniLibs
+      # Two APKs from one build, same applicationId and signature:
+      #  - main (MIT): CPU + OpenCL + Vulkan, the public release;
+      #  - NPU: main + the Hexagon backend, which carries Qualcomm Hexagon SDK
+      #    material (not MIT), published as a separate prerelease.
+      - name: Place libs in jniLibs (main APK, no Hexagon)
         id: native
         run: |
           set -euo pipefail
           dest=app/src/main/jniLibs/arm64-v8a
           mkdir -p "$dest"
           cp native-out/*.so "$dest/"
+          ls -la "$dest"
+          bash .github/scripts/check-needed.sh "$dest"
           backends=$(sed -n 's/^backends=//p' native-out/build-info.txt)
           if [ -f hexagon-out/libggml-hexagon.so ]; then
-            # Only the Hexagon files, plus its newer (backward compatible) libc++_shared.
-            cp hexagon-out/libggml-hexagon.so hexagon-out/libggml-htp-v*.so hexagon-out/libc++_shared.so "$dest/"
-            backends="$backends Hexagon($(sed -n 's/^htp=//p' hexagon-out/build-info-hexagon.txt | xargs | tr ' ' ','))"
-            echo "::notice::Hexagon NPU backend included"
+            echo "npu=1" >> "$GITHUB_OUTPUT"
+            echo "htp=$(sed -n 's/^htp=//p' hexagon-out/build-info-hexagon.txt | xargs | tr ' ' ',')" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Hexagon build not available; shipping without the NPU backend"
+            echo "::warning::Hexagon build not available; no NPU APK this run"
+            echo "npu=0" >> "$GITHUB_OUTPUT"
           fi
-          ls -la "$dest"
-          # Every host library's NEEDED entries must resolve inside the APK or
-          # to Android system / vendor libraries.
-          system="libc.so libm.so libdl.so liblog.so libandroid.so libvulkan.so libOpenCL.so libz.so libcdsprpc.so"
-          missing=0
-          for f in "$dest"/*.so; do
-            case "$(basename "$f")" in libggml-htp-v*) continue;; esac
-            for n in $(readelf -d "$f" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
-              if [ ! -f "$dest/$n" ] && ! echo " $system " | grep -q " $n "; then
-                echo "::error::$(basename "$f") needs $n, which is not bundled"; missing=1
-              fi
-            done
-          done
-          [ "$missing" = 0 ] || exit 1
-          echo "All NEEDED libraries resolve."
           ace_sha=$(sed -n 's/^acestep_sha=//p' native-out/build-info.txt)
           echo "backends=$backends" >> "$GITHUB_OUTPUT"
           echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
@@ -290,28 +280,31 @@ jobs:
         id: apk
         run: |
           set -euo pipefail
-          # The license notices must be inside the APK.
-          unzip -l app/build/outputs/apk/release/app-release.apk | grep -q 'assets/THIRD_PARTY_NOTICES.md' \
-            || { echo "::error::assets/THIRD_PARTY_NOTICES.md missing from the APK"; exit 1; }
-          echo "THIRD_PARTY_NOTICES.md is in assets/"
-          name="synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a.apk"
-          mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/$name"
-          (cd dist && sha256sum "$name" > "$name.sha256")
-          sha=$(cut -d' ' -f1 "dist/$name.sha256")
-          size=$(du -h "dist/$name" | cut -f1)
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          cert=$("$bt/apksigner" verify --print-certs "dist/$name" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "size=$size" >> "$GITHUB_OUTPUT"
-          echo "cert=$cert" >> "$GITHUB_OUTPUT"
-          {
-            echo "### APK"
-            echo "- \`$name\` ($size)"
-            echo "- SHA-256: \`$sha\`"
-            echo "- Signed with: $SIGNING (cert SHA-256 \`$cert\`)"
-          } >> "$GITHUB_STEP_SUMMARY"
+          apk=app/build/outputs/apk/release/app-release.apk
+          if unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-hexagon.so'; then
+            echo "::error::the main APK must not carry the Hexagon backend"; exit 1
+          fi
+          bash .github/scripts/stage-apk.sh "$apk" "synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a.apk" "APK (main, MIT)"
+
+      - name: NPU APK (main + Hexagon backend)
+        id: npu
+        if: steps.native.outputs.npu == '1'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          dest=app/src/main/jniLibs/arm64-v8a
+          # Only the Hexagon files, plus its newer (backward compatible) libc++_shared.
+          cp hexagon-out/libggml-hexagon.so hexagon-out/libggml-htp-v*.so hexagon-out/libc++_shared.so "$dest/"
+          bash .github/scripts/check-needed.sh "$dest"
+          gradle --no-daemon :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-hexagon.so' \
+            || { echo "::error::NPU APK is missing libggml-hexagon.so"; exit 1; }
+          bash .github/scripts/stage-apk.sh "$apk" "synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a-npu.apk" "NPU APK (main + Hexagon, not MIT)"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -331,9 +324,22 @@ jobs:
           - Native backends: ${{ steps.native.outputs.backends }}
           - Signing: ${SIGNING}
           - arm64-v8a, Android 10+ (API 29)
+
+          This APK is MIT-licensed throughout (see THIRD_PARTY_NOTICES.md). The Hexagon NPU build is a separate prerelease, \`npu-v0.1.${GITHUB_RUN_NUMBER}\`.
           EOF
-          sed -i 's/^          //' dist/notes.md
-          cat dist/notes.md
+          cat > dist/notes-npu.md <<EOF
+          **Build #${GITHUB_RUN_NUMBER}, NPU build**
+
+          Same app as [v0.1.${GITHUB_RUN_NUMBER}](${{ github.server_url }}/${{ github.repository }}/releases/tag/v0.1.${GITHUB_RUN_NUMBER}) plus the Hexagon NPU backend (HTP ${{ steps.native.outputs.htp }}). Same applicationId and signature, so it installs over the main APK and back.
+
+          The Hexagon backend is built with the Qualcomm Hexagon SDK and links Qualcomm runtime pieces that are not covered by this repo's MIT license. Kept out of the main release for that reason.
+
+          - APK SHA-256: \`${{ steps.npu.outputs.sha }}\`
+          - acestep.cpp: \`${{ steps.native.outputs.ace_short }}\`
+          - Signing: ${SIGNING}
+          EOF
+          sed -i 's/^          //' dist/notes.md dist/notes-npu.md
+          cat dist/notes.md dist/notes-npu.md
 
       - name: GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -348,3 +354,17 @@ jobs:
           files: |
             dist/${{ steps.apk.outputs.name }}
             dist/${{ steps.apk.outputs.name }}.sha256
+
+      - name: GitHub prerelease (NPU build)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native.outputs.npu == '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: npu-v0.1.${{ github.run_number }}
+          name: SynthKit 404 v0.1.${{ github.run_number }} (NPU build)
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          body_path: dist/notes-npu.md
+          files: |
+            dist/${{ steps.npu.outputs.name }}
+            dist/${{ steps.npu.outputs.name }}.sha256
