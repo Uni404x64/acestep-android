@@ -33,6 +33,8 @@ data class EngineSettings(
     val lmOnCpu: Boolean = false,
     /** --no-batch-cfg: run CFG's cond and uncond passes separately (LM + DiT) instead of as a batch of 2. */
     val noBatchCfg: Boolean = false,
+    /** Skip POST /lm and send the request straight to /synth (DiT only). No engine restart needed. */
+    val skipLm: Boolean = false,
 )
 
 class AppSettings(context: Context) {
@@ -72,6 +74,7 @@ class AppSettings(context: Context) {
             vaeOnCpu = prefs.getBoolean("vae_on_cpu", d.vaeOnCpu),
             lmOnCpu = prefs.getBoolean("lm_on_cpu", d.lmOnCpu),
             noBatchCfg = prefs.getBoolean("no_batch_cfg", d.noBatchCfg),
+            skipLm = prefs.getBoolean("skip_lm", d.skipLm),
         )
     }
 
@@ -107,6 +110,7 @@ class AppSettings(context: Context) {
             .putBoolean("vae_on_cpu", s.vaeOnCpu)
             .putBoolean("lm_on_cpu", s.lmOnCpu)
             .putBoolean("no_batch_cfg", s.noBatchCfg)
+            .putBoolean("skip_lm", s.skipLm)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }

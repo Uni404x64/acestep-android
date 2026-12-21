@@ -120,6 +120,16 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                ToggleRow("Skip song planner (DiT only)", s.skipLm) { v ->
+                    app.settings.update { it.copy(skipLm = v) }
+                }
+                Text(
+                    "Goes straight to the DiT with your exact caption, lyrics and duration: no LM planning, " +
+                        "no audio codes. Ideal for BYOB prompts, uses less RAM and skips the LM stage. " +
+                        "Format still uses the LM.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 KeyValue("Engine", engineText(engine))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { scope.launch { app.engine.kill() } }) { Text("Stop engine") }
@@ -303,15 +313,18 @@ fun EngineConsole() {
         if (log.isEmpty()) Text("Nothing yet. The engine starts on the first Generate.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (log.isNotEmpty()) {
-            Button(
-                onClick = {
-                    val all = log.joinToString("\n")
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("SynthKit 404 engine log", all))
-                    copied = log.size
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(copied?.let { "Copied $it lines" } ?: "Copy logs (all ${log.size} lines)") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {
+                        val all = log.joinToString("\n")
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("SynthKit 404 engine log", all))
+                        copied = log.size
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text(copied?.let { "Copied $it lines" } ?: "Copy logs (all ${log.size} lines)") }
+                OutlinedButton(onClick = { app.engine.clearLogs(); copied = null }) { Text("Clear") }
+            }
         }
         SelectionContainer {
             Text(

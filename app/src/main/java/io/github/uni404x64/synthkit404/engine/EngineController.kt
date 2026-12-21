@@ -251,6 +251,14 @@ class EngineController(
     /** App-side line in the console (outgoing payloads, client errors). */
     fun note(line: String) = appendLog("[App] $line")
 
+    /** Diagnostics -> Clear: empty the log ring. */
+    fun clearLogs() {
+        synchronized(ring) {
+            ring.clear()
+            _log.value = emptyList()
+        }
+    }
+
     /** Last lines for an error report. */
     fun tail(n: Int = 15): String = _log.value.takeLast(n).joinToString("\n")
 }

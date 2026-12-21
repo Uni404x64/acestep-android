@@ -30,6 +30,7 @@ import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 data class Track(
     val dir: File,
@@ -172,27 +173,43 @@ class GenerationQueue(
             setState(id, GenState.Running("Starting engine", null, started))
             val client = engine.ensureRunning()
             val s = settings.value
-            val ace = job.request.toAceRequest(s.lmModel, s.ditModel)
-            engine.expectedCodes = job.request.durationSec * 5 // 0 when duration is auto
+            // DiT only: /synth doesn't echo a server-picked seed, so pick it here
+            // and the real seed lands in the request and meta.json.
+            val request = if (s.skipLm && job.request.seed < 0) {
+                job.request.copy(seed = Random.nextLong(0, Int.MAX_VALUE.toLong()))
+            } else {
+                job.request
+            }
+            val ace = request.toAceRequest(s.lmModel, s.ditModel)
 
-            // Stage 1: LM composes metadata, lyrics and audio codes.
-            setState(id, GenState.Running("Composing", null, started))
-            engine.note("POST /lm ${logJson(ace)}")
-            val lmBytes = runRemote(client) { client.submitLm(ace) }.body
-            val stage1 = AceStepNativeClient.parseLmResult(lmBytes).firstOrNull()
-                ?: throw IOException("LM returned no result")
-            checkCancel()
+            val stage1: JsonObject?
+            if (s.skipLm) {
+                engine.expectedCodes = 0
+                engine.note("Skip song planner is on: no /lm, straight to the DiT")
+                stage1 = null
+            } else {
+                engine.expectedCodes = request.durationSec * 5 // 0 when duration is auto
+                // Stage 1: LM composes metadata, lyrics and audio codes.
+                setState(id, GenState.Running("Composing", null, started))
+                engine.note("POST /lm ${logJson(ace)}")
+                val lmBytes = runRemote(client) { client.submitLm(ace) }.body
+                stage1 = AceStepNativeClient.parseLmResult(lmBytes).firstOrNull()
+                    ?: throw IOException("LM returned no result")
+                checkCancel()
+            }
 
-            // Stage 2: DiT + VAE render the audio from the enriched request.
+            // Stage 2: DiT + VAE render the audio from the enriched request
+            // (or straight from the user's request when the LM is skipped).
+            val synthReq = stage1 ?: ace
             setState(id, GenState.Running("Synthesizing", null, started))
-            engine.note("POST /synth ${logJson(stage1)}")
-            val synth = runRemote(client) { client.submitSynth(stage1) }
+            engine.note("POST /synth ${logJson(synthReq)}")
+            val synth = runRemote(client) { client.submitSynth(synthReq) }
             val parts = Multipart.parse(synth.contentType, synth.body)
             val audio = parts.firstOrNull { it.contentType.startsWith("audio/") }
                 ?: throw IOException("Synth returned no audio")
             val latent = parts.firstOrNull { it.name == "latent" }
 
-            val track = saveTrack(job.request, ace, stage1, audio, latent, job.backend, System.currentTimeMillis() - started)
+            val track = saveTrack(request, ace, stage1, audio, latent, job.backend, System.currentTimeMillis() - started)
             setState(id, GenState.Done(track, System.currentTimeMillis() - started))
         } catch (c: CancellationException) {
             setState(id, GenState.Cancelled)
@@ -290,7 +307,7 @@ class GenerationQueue(
     }
 
     private fun saveTrack(
-        req: CreateRequest, ace: JsonObject, stage1: JsonObject,
+        req: CreateRequest, ace: JsonObject, stage1: JsonObject?,
         audio: Part, latent: Part?, backend: Backend, tookMs: Long,
     ): Track {
         val now = System.currentTimeMillis()
@@ -298,18 +315,20 @@ class GenerationQueue(
         val ext = if (audio.contentType.contains("wav")) "wav" else "mp3"
         val audioFile = File(dir, "track.$ext").apply { writeBytes(audio.body) }
         File(dir, "request.json").writeText(ace.toString())
-        File(dir, "stage1.json").writeText(stage1.toString())
+        stage1?.let { File(dir, "stage1.json").writeText(it.toString()) }
         latent?.let { File(dir, "latent.vae").writeBytes(it.body) }
         val title = req.caption.trim().ifEmpty { "Untitled" }.take(80)
-        val bpm = stage1["bpm"]?.jsonPrimitive?.intOrNull ?: req.bpm
-        val key = stage1["keyscale"]?.jsonPrimitive?.contentOrNull ?: req.keyScale
-        val secs = stage1["duration"]?.jsonPrimitive?.doubleOrNull ?: req.durationSec.toDouble()
+        val bpm = stage1?.get("bpm")?.jsonPrimitive?.intOrNull ?: req.bpm
+        val key = stage1?.get("keyscale")?.jsonPrimitive?.contentOrNull ?: req.keyScale
+        // Unset duration: ace-server renders 30 s (pipeline-synth-ops.cpp:235).
+        val secs = stage1?.get("duration")?.jsonPrimitive?.doubleOrNull
+            ?: ace["duration"]?.jsonPrimitive?.doubleOrNull ?: 30.0
         val meta = buildJsonObject {
             put("title", title)
             put("created_at", now)
             put("took_ms", tookMs)
             put("backend", backend.id)
-            put("seed", stage1["seed"] ?: JsonPrimitive(req.seed))
+            put("seed", stage1?.get("seed") ?: JsonPrimitive(req.seed))
             put("duration", secs)
             put("bpm", bpm)
             put("keyscale", key)
