@@ -38,6 +38,8 @@ fun MainScreen() {
         if (diagnostics) diagnostics = false else tab = Tab.CREATE
     }
 
+    CrashReportDialog()
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {

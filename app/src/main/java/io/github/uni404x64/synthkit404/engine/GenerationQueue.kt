@@ -1,5 +1,6 @@
 package io.github.uni404x64.synthkit404.engine
 
+import io.github.uni404x64.synthkit404.data.CrashLog
 import android.content.Context
 import io.github.uni404x64.synthkit404.data.AppSettings
 import kotlinx.coroutines.CancellationException
@@ -78,7 +79,7 @@ class GenerationQueue(
     private val engine: EngineController,
     private val settings: AppSettings,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashLog.coroutineHandler)
     private val channel = Channel<Long>(Channel.UNLIMITED)
     private val ids = AtomicLong(0)
 

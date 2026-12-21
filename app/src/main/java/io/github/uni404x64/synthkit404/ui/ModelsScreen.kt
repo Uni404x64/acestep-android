@@ -38,7 +38,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.RadioButton
 import io.github.uni404x64.synthkit404.SynthKitApp
+import io.github.uni404x64.synthkit404.data.CrashLog
 import io.github.uni404x64.synthkit404.models.DownloadState
 import io.github.uni404x64.synthkit404.models.ModelCatalog
 import io.github.uni404x64.synthkit404.models.ModelRole
@@ -57,6 +61,7 @@ fun ModelsScreen(padding: PaddingValues) {
     var remoteError by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) } // bump to re-read local state
     var showAll by remember { mutableStateOf(false) }
+    var pickedPath by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         runCatching { ModelCatalog.remoteFiles() }
@@ -69,12 +74,46 @@ fun ModelsScreen(padding: PaddingValues) {
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         val path = uri?.let { ModelStore.treeUriToPath(it) }
         if (path != null) {
-            app.settings.update { it.copy(sharedModelDir = path) }
-            refresh++
+            pickedPath = path
         } else if (uri != null) {
             remoteError = "That location isn't a normal folder. Pick one on internal storage or an SD card."
         }
     }
+
+    val allFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Back from the system screen: re-check access and create the folder.
+        if (app.models.hasAllFilesAccess()) app.models.dir().mkdirs()
+        refresh++
+    }
+
+    fun openAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}"))
+        runCatching { allFilesLauncher.launch(perApp) }
+            .recoverCatching { allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            .onFailure {
+                CrashLog.nonFatal("open All files access", it)
+                Toast.makeText(context, "Couldn't open the All files access screen", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    fun chooseShared(path: String) {
+        app.settings.update { it.copy(sharedModelDir = path) }
+        if (app.models.hasAllFilesAccess()) {
+            val ok = java.io.File(path).let { it.isDirectory || it.mkdirs() }
+            Toast.makeText(
+                context,
+                if (ok) "Models will go to ${path.substringAfter("/0/")}" else "Couldn't create $path",
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            openAllFilesAccess()
+        }
+        refresh++
+    }
+
+    LaunchedEffect(pickedPath) { pickedPath?.let { chooseShared(it); pickedPath = null } }
 
     val pack = ModelCatalog.pack(settings.packId)
     val local = remember(refresh, dl, settings.sharedModelDir) { app.models.localModels() }
@@ -93,41 +132,41 @@ fun ModelsScreen(padding: PaddingValues) {
         item {
             Panel("Model folder") {
                 val shared = settings.sharedModelDir
-                Text(shared ?: "App storage (removed if you uninstall)")
-                KeyValue("Free space", formatBytes(free))
-                if (shared != null && !app.models.hasAllFilesAccess()) {
-                    Text(
-                        "A shared folder needs All files access so the engine can read the models by path.",
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Button(onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            val i = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:${context.packageName}"))
-                            runCatching { context.startActivity(i) }.onFailure {
-                                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                            }
-                        }
-                    }) { Text("Allow All files access") }
-                } else if (!usable) {
-                    Text("This folder can't be written.", color = MaterialTheme.colorScheme.error)
+                val defaultShared = app.models.defaultSharedDir().absolutePath
+                val access = remember(refresh) { app.models.hasAllFilesAccess() }
+
+                LocationOption(
+                    selected = shared == null,
+                    title = "App storage",
+                    subtitle = "Removed if you uninstall the app",
+                ) { app.settings.update { it.copy(sharedModelDir = null) }; refresh++ }
+                LocationOption(
+                    selected = shared == defaultShared,
+                    title = "Download/SynthKit404/models",
+                    subtitle = "Survives reinstalls. Needs All files access.",
+                ) { chooseShared(defaultShared) }
+                if (shared != null && shared != defaultShared) {
+                    LocationOption(selected = true, title = shared, subtitle = "Folder you picked") {}
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        app.settings.update { it.copy(sharedModelDir = app.models.defaultSharedDir().absolutePath) }
-                        refresh++
-                    }) { Text("Use Download/SynthKit404") }
-                    OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("Pick folder") }
-                }
+                TextButton(onClick = { folderPicker.launch(null) }) { Text("Pick another folder") }
+
                 if (shared != null) {
-                    TextButton(onClick = { app.settings.update { it.copy(sharedModelDir = null) }; refresh++ }) {
-                        Text("Back to app storage")
+                    KeyValue("All files access", if (access) "Allowed" else "Not allowed yet")
+                    if (!access) {
+                        Text(
+                            "The engine reads models by file path, so a shared folder needs All files access. " +
+                                "Turn it on for SynthKit 404 on the next screen, then come back.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(onClick = { openAllFilesAccess() }) { Text("Allow All files access") }
+                    } else if (!usable) {
+                        Text("Can't create or write this folder.", color = MaterialTheme.colorScheme.error)
                     }
                 }
+                KeyValue("Free space", formatBytes(free))
                 Text(
-                    "A shared folder survives reinstalls, so you never download the pack twice. " +
-                        "GGUF files you already have can go straight in it.",
+                    "GGUF files you already have can go straight into the shared folder.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -249,5 +288,22 @@ private fun FileRow(f: RemoteFile, present: Boolean, st: DownloadState?, onGet: 
         if (st is DownloadState.Running) {
             LinearProgressIndicator(progress = { st.fraction }, modifier = Modifier.fillMaxWidth())
         }
+    }
+}
+
+@Composable
+private fun LocationOption(selected: Boolean, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selected) Text("In use", color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelMedium)
     }
 }

@@ -1,5 +1,6 @@
 package io.github.uni404x64.synthkit404.models
 
+import io.github.uni404x64.synthkit404.data.CrashLog
 import android.content.Context
 import io.github.uni404x64.synthkit404.engine.EngineService
 import kotlinx.coroutines.CoroutineScope
@@ -46,7 +47,7 @@ data class DownloaderState(
  */
 class ModelDownloader(private val context: Context, private val store: ModelStore) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashLog.coroutineHandler)
     private val _state = MutableStateFlow(DownloaderState())
     val state: StateFlow<DownloaderState> = _state.asStateFlow()
     private var job: Job? = null

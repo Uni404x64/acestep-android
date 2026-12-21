@@ -2,6 +2,7 @@ package io.github.uni404x64.synthkit404
 
 import android.app.Application
 import io.github.uni404x64.synthkit404.data.AppSettings
+import io.github.uni404x64.synthkit404.data.CrashLog
 import io.github.uni404x64.synthkit404.engine.EngineController
 import io.github.uni404x64.synthkit404.engine.GenerationQueue
 import io.github.uni404x64.synthkit404.models.ModelDownloader
@@ -23,12 +24,14 @@ class SynthKitApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        CrashLog.install(this)
         settings = AppSettings(this)
         models = ModelStore(this, settings)
         downloader = ModelDownloader(this, models)
         engine = EngineController(this, settings, models)
         queue = GenerationQueue(this, engine, settings)
         player = TrackPlayer(this)
+        CrashLog.context = { engine.tail(30) }
     }
 
     companion object {

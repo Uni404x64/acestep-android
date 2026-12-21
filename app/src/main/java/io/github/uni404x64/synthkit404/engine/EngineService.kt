@@ -13,7 +13,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
+import io.github.uni404x64.synthkit404.data.CrashLog
 import io.github.uni404x64.synthkit404.MainActivity
 import io.github.uni404x64.synthkit404.R
 import java.util.concurrent.ConcurrentHashMap
@@ -40,26 +40,45 @@ class EngineService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val type = if (Build.VERSION.SDK_INT >= 35) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        }
-        // Always enter the foreground first: a service started with
-        // startForegroundService() that skips this is killed by the system.
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), type)
         if (reasons.isEmpty()) {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SynthKit404:engine").apply {
-                setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L) // hard cap; released as soon as work ends
+        // Downloads are dataSync; renders are mediaProcessing on Android 15+.
+        var type = 0
+        if (Reason.DOWNLOAD in reasons) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        if (Reason.RENDER in reasons) {
+            type = type or if (Build.VERSION.SDK_INT >= 35) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             }
         }
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), type)
+        } catch (t: Throwable) {
+            // Android refused the foreground service. The work still runs while
+            // the app is open; log it instead of taking the app down.
+            CrashLog.nonFatal("EngineService.startForeground(type=$type)", t)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (wakeLock == null) {
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SynthKit404:engine").apply {
+                    setReferenceCounted(false)
+                    acquire(6 * 60 * 60 * 1000L) // hard cap; released as soon as work ends
+                }
+            }.onFailure { CrashLog.nonFatal("EngineService wake lock", it) }
+        }
         return START_NOT_STICKY
+    }
+
+    /** Android 15+ foreground-service time limit: stop cleanly instead of crashing. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        CrashLog.nonFatal("EngineService.onTimeout(type=$fgsType)", IllegalStateException("foreground service time limit reached"))
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -73,12 +92,18 @@ class EngineService : Service() {
         private const val NOTIFICATION_ID = 404
         private val reasons: MutableSet<Reason> = ConcurrentHashMap.newKeySet()
 
+        /**
+         * Plain startService(), not startForegroundService(): the latter makes a
+         * promise to call startForeground() within seconds, and if Android then
+         * refuses the foreground type the app is killed with an exception no
+         * code can catch. Work only starts from the open app, where
+         * startService() is allowed, and the service promotes itself.
+         */
         fun acquire(context: Context, reason: Reason) {
             reasons.add(reason)
             val app = context.applicationContext
-            runCatching {
-                ContextCompat.startForegroundService(app, Intent(app, EngineService::class.java))
-            }
+            runCatching { app.startService(Intent(app, EngineService::class.java)) }
+                .onFailure { CrashLog.nonFatal("EngineService.acquire($reason)", it) }
         }
 
         fun release(context: Context, reason: Reason) {

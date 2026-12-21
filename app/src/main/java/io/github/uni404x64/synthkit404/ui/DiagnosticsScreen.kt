@@ -79,6 +79,7 @@ fun DiagnosticsScreen(padding: PaddingValues, onBack: () -> Unit) {
             ) { Text(if (running) "Probing backends..." else "Probe backends") }
         }
         items(results, key = { it.backend.name }) { r -> ProbeCard(r) }
+        item { CrashPanel() }
         item { EngineConsole() }
     }
 }

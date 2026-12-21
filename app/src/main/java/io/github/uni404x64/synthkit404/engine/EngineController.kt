@@ -1,5 +1,6 @@
 package io.github.uni404x64.synthkit404.engine
 
+import io.github.uni404x64.synthkit404.data.CrashLog
 import android.content.Context
 import io.github.uni404x64.synthkit404.data.AppSettings
 import io.github.uni404x64.synthkit404.data.EngineSettings
@@ -47,7 +48,7 @@ class EngineController(
     private val settings: AppSettings,
     private val models: ModelStore,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashLog.coroutineHandler)
     private val lock = Mutex()
 
     private val _state = MutableStateFlow<EngineState>(EngineState.Stopped)
