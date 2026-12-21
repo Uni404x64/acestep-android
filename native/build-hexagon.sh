@@ -66,7 +66,12 @@ ARGS=(
 [ -n "$TOOLS" ] && ARGS+=(-DHEXAGON_TOOLS_ROOT="$TOOLS")
 
 cmake "${ARGS[@]}"
-cmake --build "$BUILD" --target ggml-hexagon -j "$JOBS"
+# The HTP skels are ExternalProjects (htp-v73 ... htp-v85) that hang off the
+# default target, not off ggml-hexagon, so build both explicitly.
+SKELS=()
+while IFS= read -r t; do SKELS+=("$t"); done < <(ninja -C "$BUILD" -t targets all | sed -nE 's#^(htp-v[0-9]+): .*#\1#p' | sort -u)
+echo "[build] skel targets: ${SKELS[*]:-none}"
+cmake --build "$BUILD" --target ggml-hexagon "${SKELS[@]}" -j "$JOBS"
 
 rm -rf "$OUT" && mkdir -p "$OUT"
 find "$BUILD" -name 'libggml-hexagon.so' -exec cp {} "$OUT/" \;
