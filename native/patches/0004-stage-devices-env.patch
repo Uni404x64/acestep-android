@@ -1,0 +1,126 @@
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -10,6 +10,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <map>
+ #include <set>
+ #include <string>
+ #include <thread>
+@@ -140,7 +141,14 @@
+ // Lets a host app keep a precision-sensitive stage off a GPU/NPU whose
+ // kernels mangle it, while the heavy stages stay accelerated. Stages pass
+ // data between them as host floats, so mixing devices is safe.
+-static std::set<ggml_backend_t> g_private_cpu_backends;
++// ACE_STAGE_DEVICES: comma-separated Label=Device pairs (e.g.
++// "VAE=Vulkan0,VAE-Enc=Vulkan0,LM=CPU") that give a stage a private backend
++// on another ggml device, with its own CPU fallback for unsupported ops.
++// ACE_CPU_STAGES stays as shorthand for Label=CPU. A device that fails to
++// init falls back to CPU with a warning. Private pairs never touch the
++// shared cache: map key = stage backend, value = its CPU fallback (the same
++// pointer for a CPU-only stage).
++static std::map<ggml_backend_t, ggml_backend_t> g_private_backends;
+ 
+ static bool backend_label_forced_cpu(const char * label) {
+     const char * env = getenv("ACE_CPU_STAGES");
+@@ -152,17 +160,74 @@
+     return list.find(key) != std::string::npos;
+ }
+ 
++static std::string backend_trim(std::string v) {
++    size_t a = v.find_first_not_of(" \t");
++    size_t b = v.find_last_not_of(" \t");
++    return a == std::string::npos ? std::string() : v.substr(a, b - a + 1);
++}
++
++// Device a stage is pinned to ("" = the shared backend).
++static std::string backend_stage_device(const char * label) {
++    if (!label) {
++        return "";
++    }
++    if (const char * env = getenv("ACE_STAGE_DEVICES")) {
++        std::string list = env;
++        size_t      pos  = 0;
++        while (pos <= list.size()) {
++            size_t      end  = list.find(',', pos);
++            std::string item = list.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
++            size_t      eq   = item.find('=');
++            if (eq != std::string::npos && backend_trim(item.substr(0, eq)) == label) {
++                std::string dev = backend_trim(item.substr(eq + 1));
++                if (!dev.empty()) {
++                    return dev;
++                }
++            }
++            if (end == std::string::npos) {
++                break;
++            }
++            pos = end + 1;
++        }
++    }
++    if (backend_label_forced_cpu(label)) {
++        return "CPU";
++    }
++    return "";
++}
++
+ static BackendPair backend_init(const char * label) {
+     backend_load();
+ 
+-    if (backend_label_forced_cpu(label)) {
+-        ggml_backend_t cpu = cpu_backend_new(backend_cpu_n_threads());
++    std::string stage_dev = backend_stage_device(label);
++    if (!stage_dev.empty()) {
++        int n_threads = backend_cpu_n_threads();
++        if (stage_dev != "CPU") {
++            ggml_backend_t dev_backend =
++                ggml_backend_dev_by_name(stage_dev.c_str()) ? ggml_backend_init_by_name(stage_dev.c_str(), nullptr) : NULL;
++            if (dev_backend && strcmp(ggml_backend_name(dev_backend), "CPU") != 0) {
++                ggml_backend_t cpu = cpu_backend_new(n_threads);
++                if (!cpu) {
++                    fprintf(stderr, "[Load] FATAL: failed to init CPU backend\n");
++                    exit(1);
++                }
++                g_private_backends[dev_backend] = cpu;
++                fprintf(stderr, "[Load] %s backend: %s (ACE_STAGE_DEVICES, CPU threads: %d)\n", label,
++                        ggml_backend_name(dev_backend), n_threads);
++                return BackendPair{ dev_backend, cpu, true };
++            }
++            if (dev_backend) {
++                ggml_backend_free(dev_backend);
++            }
++            fprintf(stderr, "[Load] WARNING: %s device %s unavailable, falling back to CPU\n", label, stage_dev.c_str());
++        }
++        ggml_backend_t cpu = cpu_backend_new(n_threads);
+         if (!cpu) {
+             fprintf(stderr, "[Load] FATAL: failed to init CPU backend\n");
+             exit(1);
+         }
+-        g_private_cpu_backends.insert(cpu);
+-        fprintf(stderr, "[Load] %s backend: CPU (ACE_CPU_STAGES, CPU threads: %d)\n", label, backend_cpu_n_threads());
++        g_private_backends[cpu] = cpu;
++        fprintf(stderr, "[Load] %s backend: CPU (ACE_STAGE_DEVICES/ACE_CPU_STAGES, CPU threads: %d)\n", label, n_threads);
+         return BackendPair{ cpu, cpu, false };
+     }
+ 
+@@ -201,9 +266,17 @@
+ 
+ // Release a backend reference. Frees GPU + CPU backends when refcount hits 0.
+ static void backend_release(ggml_backend_t backend, ggml_backend_t cpu_backend) {
+-    if (backend && g_private_cpu_backends.erase(backend)) {
+-        ggml_backend_free(backend);
+-        return;
++    if (backend) {
++        auto it = g_private_backends.find(backend);
++        if (it != g_private_backends.end()) {
++            ggml_backend_t cpu = it->second;
++            g_private_backends.erase(it);
++            if (cpu && cpu != backend) {
++                ggml_backend_free(cpu);
++            }
++            ggml_backend_free(backend);
++            return;
++        }
+     }
+     if (g_backend_refs <= 0) {
+         return;

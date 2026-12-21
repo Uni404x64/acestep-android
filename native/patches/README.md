@@ -42,3 +42,16 @@ prints one line of buffer stats:
 A silent render then shows which stage went wrong: NaN/Inf or all-zero
 latents point at the DiT, clean latents with dead audio point at the VAE.
 Costs one pass over each buffer. Drop it once the NPU path is settled.
+
+## 0004-stage-devices-env.patch
+
+Generalizes 0002. `ACE_STAGE_DEVICES=<Label=Device,...>` (e.g.
+`VAE=Vulkan0,VAE-Enc=Vulkan0,LM=CPU`) gives a stage a private backend on
+any ggml device, with its own CPU fallback for ops that device lacks.
+`ACE_CPU_STAGES` still works as shorthand for `Label=CPU`. A device that is
+missing or fails to init logs a warning and the stage runs on CPU instead
+of aborting. Private backends never touch the shared cache and are freed on
+release. The app uses it for the hybrid route: DiT on the Hexagon NPU
+(`--device HTP0`), VAE on the Adreno via Vulkan. Stages hand each other host
+float buffers and the DiT is unloaded before the VAE loads, so the two
+devices never hold models at the same time.
