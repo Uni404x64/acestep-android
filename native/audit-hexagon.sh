@@ -79,3 +79,13 @@ done < "$A/01-license-files.txt"
 } > "$A/05-strings.txt"
 
 ls -la "$A" "$A/licenses" | head -200
+
+# Artifacts may not be downloadable from where the audit is read, so print
+# the evidence to the job log as well.
+for f in "$A"/0*.txt; do echo; echo "######## $(basename "$f")"; cat "$f"; done
+echo; echo "######## license texts"
+for f in "$A"/licenses/*; do
+  echo; echo "======== $(basename "$f") ($(wc -c < "$f") bytes)"
+  # Text only, capped per file.
+  if file "$f" 2>/dev/null | grep -qiE 'text|html'; then head -c 60000 "$f"; else echo "(binary, skipped)"; fi
+done
