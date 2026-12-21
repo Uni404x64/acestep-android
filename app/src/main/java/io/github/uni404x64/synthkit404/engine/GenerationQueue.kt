@@ -16,7 +16,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -28,7 +35,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class CreateRequest(
     val caption: String,
     val lyrics: String,
-    val durationSec: Int = 30,
+    val durationSec: Int = 30, // 0 = auto
     val bpm: Int = 0,
     val keyScale: String = "",
     val timeSignature: String = "",
@@ -36,11 +43,18 @@ data class CreateRequest(
     val seed: Long = -1,
     val steps: Int = 8,
     val format: String = "mp3", // mp3 | wav16
+    val guidanceScale: Float = 0f, // 0 = model default
+    val lmCfgScale: Float = 2.0f,
+    val lmTemperature: Float = 0.85f,
+    val lmTopP: Float = 0.9f,
+    /** What the user typed and which tags were on, for Library "Reapply". */
+    val uiPrompt: String = "",
+    val uiTags: List<String> = emptyList(),
 ) {
-    fun toAceRequest(lmModel: String, ditModel: String): JsonObject = buildJsonObject {
+    fun toAceRequest(lmModel: String, ditModel: String, lmMode: String = "generate"): JsonObject = buildJsonObject {
         put("caption", caption)
         put("lyrics", lyrics)
-        put("duration", durationSec.toDouble())
+        if (durationSec > 0) put("duration", durationSec.toDouble())
         if (bpm > 0) put("bpm", bpm)
         if (keyScale.isNotBlank()) put("keyscale", keyScale)
         // ACE-Step wants beats per bar ("4"), not "4/4".
@@ -48,14 +62,28 @@ data class CreateRequest(
         if (vocalLanguage.isNotBlank()) put("vocal_language", vocalLanguage)
         put("seed", seed)
         put("inference_steps", steps)
+        if (guidanceScale > 0f) put("guidance_scale", guidanceScale)
+        put("lm_cfg_scale", lmCfgScale)
+        put("lm_temperature", lmTemperature)
+        put("lm_top_p", lmTopP)
         put("output_format", format)
-        put("lm_mode", "generate")
+        put("lm_mode", lmMode)
         if (lmModel.isNotBlank()) put("lm_model", lmModel)
         if (ditModel.isNotBlank()) put("synth_model", ditModel)
     }
 }
 
-data class Track(val dir: File, val audio: File, val title: String, val createdAt: Long, val seconds: Double)
+data class Track(
+    val dir: File,
+    val audio: File,
+    val title: String,
+    val createdAt: Long,
+    val seconds: Double,
+    val bpm: Int = 0,
+    val keyScale: String = "",
+    val tookMs: Long = 0,
+    val backend: String = "",
+)
 
 sealed interface GenState {
     data object Queued : GenState
@@ -82,6 +110,8 @@ class GenerationQueue(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashLog.coroutineHandler)
     private val channel = Channel<Long>(Channel.UNLIMITED)
     private val ids = AtomicLong(0)
+    /** One engine job at a time: renders and Format share it. */
+    private val workLock = Mutex()
 
     private val _jobs = MutableStateFlow<List<GenJob>>(emptyList())
     val jobs: StateFlow<List<GenJob>> = _jobs.asStateFlow()
@@ -153,6 +183,13 @@ class GenerationQueue(
     private suspend fun runJob(id: Long) {
         val job = _jobs.value.firstOrNull { it.id == id }
         if (job == null || job.state !is GenState.Queued) { maybeReleaseService(); return }
+        workLock.withLock { runJobLocked(job) }
+    }
+
+    private suspend fun runJobLocked(job: GenJob) {
+        val id = job.id
+        // It may have been cancelled while Format held the engine.
+        if (_jobs.value.firstOrNull { it.id == id }?.state !is GenState.Queued) { maybeReleaseService(); return }
         currentLocalId = id
         cancelRequested = false
         val started = System.currentTimeMillis()
@@ -172,7 +209,7 @@ class GenerationQueue(
             val client = engine.ensureRunning()
             val s = settings.value
             val ace = job.request.toAceRequest(s.lmModel, s.ditModel)
-            engine.expectedCodes = job.request.durationSec * 5
+            engine.expectedCodes = job.request.durationSec * 5 // 0 when duration is auto
 
             // Stage 1: LM composes metadata, lyrics and audio codes.
             setState(id, GenState.Running("Composing", null, started))
@@ -210,6 +247,30 @@ class GenerationQueue(
             progressWatcher.cancel()
             currentRemoteId = null
             currentLocalId = -1
+            engine.resetProgress()
+            maybeReleaseService()
+        }
+    }
+
+    /** True while a render runs or waits; Format is refused then. */
+    val busy: Boolean
+        get() = _jobs.value.any { it.state is GenState.Queued || it.state is GenState.Running }
+
+    /**
+     * Format: the LM's "format" mode (caption + lyrics -> metadata + tidied
+     * lyrics, no audio codes). Real ace-server feature, used by the Format button.
+     */
+    suspend fun format(request: CreateRequest): JsonObject = workLock.withLock {
+        EngineService.acquire(context, EngineService.Reason.RENDER)
+        try {
+            val client = engine.ensureRunning()
+            val s = settings.value
+            engine.resetProgress()
+            engine.expectedCodes = 0
+            val res = runRemote(client) { client.submitLm(request.toAceRequest(s.lmModel, s.ditModel, lmMode = "format")) }
+            AceStepNativeClient.parseLmResult(res.body).firstOrNull() ?: throw IOException("LM returned no result")
+        } finally {
+            currentRemoteId = null
             engine.resetProgress()
             maybeReleaseService()
         }
@@ -253,16 +314,23 @@ class GenerationQueue(
         File(dir, "request.json").writeText(ace.toString())
         File(dir, "stage1.json").writeText(stage1.toString())
         latent?.let { File(dir, "latent.vae").writeBytes(it.body) }
-        val title = req.caption.trim().ifEmpty { "Untitled" }.take(60)
+        val title = req.caption.trim().ifEmpty { "Untitled" }.take(80)
+        val bpm = stage1["bpm"]?.jsonPrimitive?.intOrNull ?: req.bpm
+        val key = stage1["keyscale"]?.jsonPrimitive?.contentOrNull ?: req.keyScale
+        val secs = stage1["duration"]?.jsonPrimitive?.doubleOrNull ?: req.durationSec.toDouble()
         val meta = buildJsonObject {
             put("title", title)
             put("created_at", now)
             put("took_ms", tookMs)
             put("backend", backend.id)
             put("seed", stage1["seed"] ?: JsonPrimitive(req.seed))
-            put("duration", req.durationSec)
+            put("duration", secs)
+            put("bpm", bpm)
+            put("keyscale", key)
+            put("ui_prompt", req.uiPrompt)
+            put("ui_tags", JsonArray(req.uiTags.map { JsonPrimitive(it) }))
         }
         File(dir, "meta.json").writeText(meta.toString())
-        return Track(dir, audioFile, title, now, req.durationSec.toDouble())
+        return Track(dir, audioFile, title, now, secs, bpm, key, tookMs, backend.id)
     }
 }

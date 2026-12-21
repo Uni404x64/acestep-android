@@ -109,3 +109,35 @@ See docs/api-notes.md. `/job` exists (async poll + cancel), `/synth` returns
 - **Not tested on a device yet.** Things to check first: OpenCL loading from
   `/vendor/lib64` in the subprocess, the symlinked backend folder, a full
   render on CPU, and model reads from the shared folder.
+
+## UI overhaul (2026-12-21, Uni's v8-style spec)
+
+Replaces the Phase 2 placeholder screens; the backend (EngineService,
+ModelStore/Downloader, AceStepNativeClient, GenerationQueue, playback) is
+unchanged apart from extra real request fields.
+
+- **Layout:** docked corner buttons (🎵 Library, 🎨 Customize, ⚙ Settings,
+  📊 Output), center workspace card, one overlay panel at a time over a scrim.
+  Bottom bar hides while the keyboard is open. No hover anywhere.
+- **Theme:** v8 presets (Midnight, Matrix, Ember, Vaporwave, Ocean, Mono,
+  Blood Moon, Sonnet, Opus) + BYOB custom theme, Dark / Flashbang, panel
+  opacity, custom colors. `ui/theme/Theme.kt`.
+- **Background:** Neural Net / Matrix Rain on a Compose Canvas, ~30 fps cap,
+  frozen during renders and whenever the app isn't resumed. Blur goes on the
+  canvas layer only (Android 12+), never on panels.
+- **Format button:** real. It calls `/lm` with `lm_mode: "format"`, which
+  upstream documents as caption + lyrics -> metadata + lyrics, and folds the
+  result back into the workspace.
+- **Gen settings:** only AceRequest fields: duration, bpm, seed,
+  inference_steps, guidance_scale, lm_cfg_scale, output_format,
+  vocal_language, keyscale, timesignature, lm_temperature, lm_top_p. Not
+  shipped (no ace-server equivalent or RAM risk): FLAC, batch size, CoT
+  caption/language toggles, random example.
+- **BYOB:** prompt documents exactly those fields; parser strips fences,
+  accepts `tags` as array or string (novel tags go to "AI Suggested"), maps
+  old v8 names (`audio_duration`, `key_scale`, `time_signature`,
+  `audio_format`, `steps`), ignores unknown keys.
+- **Persistence:** workspace (prompt, lyrics, tags, gen settings, tag
+  library) saved with a 400 ms debounce; UI prefs saved on change.
+- **Repaint / Cover / Extend:** layout and file picker only; generating in
+  those modes says it lands in Phase 3.

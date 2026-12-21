@@ -1,0 +1,114 @@
+package io.github.uni404x64.synthkit404.data
+
+import io.github.uni404x64.synthkit404.engine.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.io.File
+
+/** One finished render on disk (files/library/<id>/). */
+data class LibraryItem(
+    val id: String,
+    val track: Track,
+    val seed: Long,
+    val uiPrompt: String,
+    val uiTags: List<String>,
+    /** The request we sent (caption, lyrics, gen settings). */
+    val request: JsonObject,
+    /** The LM's Stage 1 output: enriched caption, lyrics, metadata, codes. */
+    val stage1: JsonObject?,
+) {
+    val lyrics: String get() = stage1?.str("lyrics") ?: request.str("lyrics") ?: ""
+    val caption: String get() = request.str("caption") ?: track.title
+
+    /** Workspace fields to load back for "Reapply Settings". */
+    fun toWorkspace(current: Workspace): Workspace {
+        val r = request
+        fun num(k: String) = r[k]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val gen = current.gen.copy(
+            duration = r[ "duration"]?.jsonPrimitive?.doubleOrNull?.toInt()?.toString() ?: "",
+            bpm = r["bpm"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
+            seed = seed.toString(),
+            steps = r["inference_steps"]?.jsonPrimitive?.intOrNull?.toString() ?: current.gen.steps,
+            guidance = r["guidance_scale"]?.jsonPrimitive?.floatOrNull?.takeIf { it > 0f }?.toString() ?: "",
+            lmCfg = num("lm_cfg_scale").ifBlank { current.gen.lmCfg },
+            format = r.str("output_format") ?: current.gen.format,
+            vocalLanguage = r.str("vocal_language").orEmpty(),
+            keyScale = r.str("keyscale").orEmpty(),
+            timeSignature = r.str("timesignature").orEmpty(),
+            lmTemperature = num("lm_temperature").ifBlank { current.gen.lmTemperature },
+            lmTopP = num("lm_top_p").ifBlank { current.gen.lmTopP },
+        )
+        val hasUi = uiPrompt.isNotBlank() || uiTags.isNotEmpty()
+        return current.copy(
+            mode = "text2music",
+            prompt = if (hasUi) uiPrompt else caption,
+            activeTags = if (hasUi) uiTags else emptyList(),
+            lyrics = r.str("lyrics").orEmpty(),
+            gen = gen,
+        )
+    }
+}
+
+private fun JsonObject.str(k: String): String? = this[k]?.jsonPrimitive?.contentOrNull
+
+/** Reads the library folder. Cheap enough to rescan on demand. */
+class LibraryStore(private val dir: () -> File) {
+    private val _items = MutableStateFlow<List<LibraryItem>>(emptyList())
+    val items: StateFlow<List<LibraryItem>> = _items.asStateFlow()
+
+    suspend fun refresh() = withContext(Dispatchers.IO) {
+        _items.value = dir().listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .mapNotNull { runCatching { read(it) }.getOrNull() }
+            .sortedByDescending { it.track.createdAt }
+    }
+
+    suspend fun delete(item: LibraryItem) = withContext(Dispatchers.IO) {
+        item.track.dir.deleteRecursively()
+        _items.value = _items.value.filterNot { it.id == item.id }
+    }
+
+    private fun read(d: File): LibraryItem? {
+        val audio = d.listFiles().orEmpty().firstOrNull { it.name.startsWith("track.") } ?: return null
+        fun obj(name: String): JsonObject? = File(d, name).takeIf { it.exists() }
+            ?.let { runCatching { Json.parseToJsonElement(it.readText()).jsonObject }.getOrNull() }
+        val meta = obj("meta.json") ?: JsonObject(emptyMap())
+        val request = obj("request.json") ?: JsonObject(emptyMap())
+        val stage1 = obj("stage1.json")
+        val created = meta["created_at"]?.jsonPrimitive?.longOrNull ?: d.name.toLongOrNull() ?: d.lastModified()
+        val track = Track(
+            dir = d,
+            audio = audio,
+            title = meta.str("title") ?: request.str("caption") ?: "Untitled",
+            createdAt = created,
+            seconds = meta["duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            bpm = meta["bpm"]?.jsonPrimitive?.intOrNull ?: 0,
+            keyScale = meta.str("keyscale").orEmpty(),
+            tookMs = meta["took_ms"]?.jsonPrimitive?.longOrNull ?: 0,
+            backend = meta.str("backend").orEmpty(),
+        )
+        val tags = (meta["ui_tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        return LibraryItem(
+            id = d.name,
+            track = track,
+            seed = meta["seed"]?.jsonPrimitive?.longOrNull ?: -1,
+            uiPrompt = meta.str("ui_prompt").orEmpty(),
+            uiTags = tags,
+            request = request,
+            stage1 = stage1,
+        )
+    }
+}

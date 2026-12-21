@@ -9,8 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import io.github.uni404x64.synthkit404.ui.MainScreen
-import io.github.uni404x64.synthkit404.ui.theme.AceTheme
+import io.github.uni404x64.synthkit404.ui.Shell
 
 class MainActivity : ComponentActivity() {
     private val askNotifications =
@@ -26,10 +25,6 @@ class MainActivity : ComponentActivity() {
         ) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        setContent {
-            AceTheme {
-                MainScreen()
-            }
-        }
+        setContent { Shell() }
     }
 }

@@ -69,7 +69,6 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Text("Settings", style = MaterialTheme.typography.headlineSmall) }
 
         item {
             Panel("Engine backend") {

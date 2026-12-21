@@ -127,7 +127,6 @@ fun ModelsScreen(padding: PaddingValues) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Text("Models", style = MaterialTheme.typography.headlineSmall) }
 
         item {
             Panel("Model folder") {
