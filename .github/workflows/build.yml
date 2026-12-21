@@ -136,7 +136,7 @@ jobs:
         id: key
         run: |
           ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
-          echo "key=hexagon-${ggml_sha:0:12}-${{ hashFiles('native/build-hexagon.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "key=hexagon-${ggml_sha:0:12}-${{ hashFiles('native/build-hexagon.sh', 'native/audit-hexagon.sh') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Hexagon build
         id: cache
@@ -148,6 +148,19 @@ jobs:
       - name: Build ggml-hexagon + HTP skels
         if: steps.cache.outputs.cache-hit != 'true'
         run: bash native/build-hexagon.sh
+
+      # License evidence from the real SDK in this image (kept as a private
+      # Actions artifact for the audit; nothing from the SDK is committed).
+      - name: License audit
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash native/audit-hexagon.sh
+
+      - uses: actions/upload-artifact@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          name: hexagon-license-audit
+          path: native/audit-hexagon/
+          retention-days: 14
 
       - name: Summary
         run: |

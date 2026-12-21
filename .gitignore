@@ -19,3 +19,5 @@ app/src/main/jniLibs/
 *.keystore
 keystore.properties
 .ci-signing/
+native/out-hexagon/
+native/audit-hexagon/
