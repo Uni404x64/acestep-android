@@ -3,6 +3,7 @@ package io.github.uni404x64.synthkit404.data
 import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineDefaults
 import io.github.uni404x64.synthkit404.engine.EngineEnv
+import io.github.uni404x64.synthkit404.engine.VaeDevice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -16,7 +17,7 @@ class AcceleratorEnvTest {
         assertEquals("2", e["GGML_HEXAGON_MM_SELECT"])
         assertEquals("2", e["GGML_HEXAGON_FA_SELECT"])
         assertEquals("0", e["GGML_HEXAGON_OPLOWER"])
-        assertEquals("VAE,VAE-Enc", e["ACE_CPU_STAGES"])
+        assertEquals("VAE=CPU,VAE-Enc=CPU", e["ACE_STAGE_DEVICES"])
     }
 
     @Test fun precisionMapping() {
@@ -29,11 +30,28 @@ class AcceleratorEnvTest {
         assertEquals(Triple("1", "1", "0"), t("hvx"))
     }
 
-    @Test fun cpuStagesCombine() {
-        assertEquals("LM,VAE,VAE-Enc", env(EngineSettings(backend = Backend.HEXAGON, lmOnCpu = true))["ACE_CPU_STAGES"])
-        assertEquals("LM", env(EngineSettings(backend = Backend.OPENCL, lmOnCpu = true, vaeOnCpu = false))["ACE_CPU_STAGES"])
-        assertFalse(env(EngineSettings(backend = Backend.HEXAGON, vaeOnCpu = false)).containsKey("ACE_CPU_STAGES"))
+    @Test fun stageDevicesCombine() {
+        fun st(s: EngineSettings) = env(s)["ACE_STAGE_DEVICES"]
+        assertEquals("LM=CPU,VAE=CPU,VAE-Enc=CPU", st(EngineSettings(backend = Backend.HEXAGON, lmOnCpu = true)))
+        assertEquals("LM=CPU", st(EngineSettings(backend = Backend.OPENCL, lmOnCpu = true, vaeDevice = VaeDevice.SAME)))
+        assertFalse(env(EngineSettings(backend = Backend.HEXAGON, vaeDevice = VaeDevice.SAME)).containsKey("ACE_STAGE_DEVICES"))
         // CPU backend: everything is already on the CPU.
-        assertFalse(env(EngineSettings(backend = Backend.CPU, lmOnCpu = true)).containsKey("ACE_CPU_STAGES"))
+        assertFalse(env(EngineSettings(backend = Backend.CPU, lmOnCpu = true)).containsKey("ACE_STAGE_DEVICES"))
+        // Hybrid: NPU DiT + Vulkan VAE.
+        assertEquals(
+            "LM=CPU,VAE=Vulkan0,VAE-Enc=Vulkan0",
+            st(EngineSettings(backend = Backend.HEXAGON, lmOnCpu = true, vaeDevice = VaeDevice.VULKAN)),
+        )
+        // Vulkan engine + Vulkan VAE is just "same".
+        assertFalse(env(EngineSettings(backend = Backend.VULKAN, vaeDevice = VaeDevice.VULKAN)).containsKey("ACE_STAGE_DEVICES"))
+    }
+
+    @Test fun launchBackendsAddVulkanForVulkanVae() {
+        assertEquals(setOf(Backend.HEXAGON, Backend.VULKAN),
+            EngineEnv.launchBackends(EngineSettings(backend = Backend.HEXAGON, vaeDevice = VaeDevice.VULKAN)))
+        assertEquals(setOf(Backend.HEXAGON), EngineEnv.launchBackends(EngineSettings(backend = Backend.HEXAGON)))
+        assertEquals("HTP0", Backend.HEXAGON.ggmlDevice)
+        assertEquals("GPUOpenCL", Backend.OPENCL.ggmlDevice)
+        assertEquals(null, Backend.CPU.ggmlDevice)
     }
 }

@@ -54,6 +54,7 @@ import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineDefaults
 import io.github.uni404x64.synthkit404.engine.EngineEnv
 import io.github.uni404x64.synthkit404.engine.EngineState
+import io.github.uni404x64.synthkit404.engine.VaeDevice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -95,21 +96,32 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     "CPU is the safe default. OpenCL (Adreno), Vulkan" +
                         (if (selectable.contains(Backend.HEXAGON)) " and Hexagon NPU" else "") +
                         " are opt-in: if one crashes, the failed render offers Retry on CPU. " +
-                        "Diagnostics shows which ones actually load on this phone. One backend runs every stage " +
-                        "(ace-server has a single --device), except the stages you keep on the CPU below.",
+                        "Diagnostics shows which ones actually load on this phone. The engine's backend runs every stage " +
+                        "except the ones you move below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text("Audio decoder (VAE) runs on", style = MaterialTheme.typography.bodyMedium)
+                val vaeChoices = remember(selectable) {
+                    VaeDevice.entries.filter { it != VaeDevice.VULKAN || selectable.contains(Backend.VULKAN) }
+                }
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    vaeChoices.forEachIndexed { i, d ->
+                        SegmentedButton(
+                            selected = s.vaeDevice == d,
+                            onClick = { app.settings.update { it.copy(vaeDevice = d) } },
+                            shape = SegmentedButtonDefaults.itemShape(i, vaeChoices.size),
+                        ) { Text(d.label) }
+                    }
+                }
+                Text(
+                    "CPU is the safe default: the VAE is the most precision-sensitive stage. Vulkan GPU puts it on " +
+                        "the Adreno while the DiT stays on the engine's device (e.g. Hexagon NPU DiT + Vulkan VAE). " +
+                        "The DiT is unloaded before the VAE loads, so they don't share RAM at the same time.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (s.backend != Backend.CPU) {
-                    ToggleRow("Run the audio decoder (VAE) on CPU", s.vaeOnCpu) { v ->
-                        app.settings.update { it.copy(vaeOnCpu = v) }
-                    }
-                    Text(
-                        "Keeps the most precision-sensitive stage on the CPU (adds a few seconds). " +
-                            "Turn off only to test whether this GPU/NPU decodes audio cleanly.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     ToggleRow("Run the song planner (LM) on CPU", s.lmOnCpu) { v ->
                         app.settings.update { it.copy(lmOnCpu = v) }
                     }

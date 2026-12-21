@@ -93,7 +93,7 @@ class EngineController(
             a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir &&
             a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf &&
             a.hexagonPrecision == b.hexagonPrecision && a.hexagonOpFilter == b.hexagonOpFilter &&
-            a.vaeOnCpu == b.vaeOnCpu && a.lmOnCpu == b.lmOnCpu && a.noBatchCfg == b.noBatchCfg
+            a.vaeDevice == b.vaeDevice && a.lmOnCpu == b.lmOnCpu && a.noBatchCfg == b.noBatchCfg
 
     private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
         _state.value = EngineState.Starting
@@ -105,7 +105,7 @@ class EngineController(
         if (missing.isNotEmpty()) fail("Missing models: ${missing.joinToString { it.label }}. Download them in Models.")
 
         val port = freePort()
-        val backendDir = EngineEnv.backendDir(context, setOf(s.backend))
+        val backendDir = EngineEnv.backendDir(context, EngineEnv.launchBackends(s))
         val args = mutableListOf(
             bin.absolutePath,
             "--models", modelDir.absolutePath,
@@ -115,12 +115,14 @@ class EngineController(
             "--vae-chunk", s.vaeChunk.toString(),
             "--vae-overlap", s.vaeOverlap.toString(),
         )
+        // With two accelerators in the backend dir, pick the engine's own explicitly.
+        s.backend.ggmlDevice?.let { args += listOf("--device", it) }
         if (s.noFlashAttention) args += "--no-fa"
         if (s.clampFp16) args += "--clamp-fp16"
         if (s.noBatchCfg) args += "--no-batch-cfg"
 
         appendLog(
-            "[app] starting engine: backend=${s.backend.id} threads=${s.threads} vae=${s.vaeChunk}/${s.vaeOverlap} port=$port" +
+            "[app] starting engine: backend=${s.backend.id} threads=${s.threads} vae=${s.vaeChunk}/${s.vaeOverlap} vae_device=${s.vaeDevice.id} port=$port" +
                 (if (s.backend == Backend.HEXAGON) " hexagon_power=${s.hexagonPowerMode} hostbuf=${if (s.hexagonHostBuf) 1 else 0} precision=${s.hexagonPrecision}" else "") +
                 (args.filter { it.startsWith("--no-") || it == "--clamp-fp16" }.takeIf { it.isNotEmpty() }?.joinToString(" ", prefix = " flags=") ?: ""),
         )

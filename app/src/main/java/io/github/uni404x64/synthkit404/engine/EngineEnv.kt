@@ -8,11 +8,22 @@ import java.io.File
  * GGML compute backends shipped as dynamically loaded modules in
  * jniLibs/arm64-v8a. CPU is always on; the rest are opt-in.
  */
-enum class Backend(val id: String, val label: String, val libPrefix: String) {
-    CPU("cpu", "CPU", "libggml-cpu"),
-    OPENCL("opencl", "OpenCL (Adreno)", "libggml-opencl"),
-    VULKAN("vulkan", "Vulkan", "libggml-vulkan"),
-    HEXAGON("hexagon", "Hexagon NPU (HTP0)", "libggml-hexagon"), // only when the build-hexagon CI job succeeded
+enum class Backend(val id: String, val label: String, val libPrefix: String, val ggmlDevice: String?) {
+    CPU("cpu", "CPU", "libggml-cpu", null),
+    OPENCL("opencl", "OpenCL (Adreno)", "libggml-opencl", "GPUOpenCL"),
+    VULKAN("vulkan", "Vulkan", "libggml-vulkan", "Vulkan0"),
+    HEXAGON("hexagon", "Hexagon NPU (HTP0)", "libggml-hexagon", "HTP0"), // only in the NPU build
+}
+
+/** Where the audio decoder (VAE, and its encoder) runs. */
+enum class VaeDevice(val id: String, val label: String) {
+    SAME("same", "Same as engine"),
+    CPU("cpu", "CPU"),
+    VULKAN("vulkan", "Vulkan GPU");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id }
+    }
 }
 
 /** Mobile-safe engine defaults (Uni's guardrails, 2026-12-20). */
@@ -44,8 +55,8 @@ object EngineDefaults {
     const val HEXAGON_PRECISION = "fp32"
     val HEXAGON_PRECISIONS = listOf("int8", "fp16", "fp32", "hvx")
 
-    /** The VAE (snake activations, big F32 convs) is the most precision-sensitive stage and cheap on CPU. */
-    const val VAE_ON_CPU = true
+    /** The VAE (snake activations, big F32 convs) is the most precision-sensitive stage, so CPU is the safe default. */
+    val VAE_DEVICE = VaeDevice.CPU
 
     /** backend_init label of the 5 Hz LM (qwen3-lm.h), for ACE_CPU_STAGES. */
     const val LM_STAGE = "LM"
@@ -60,16 +71,13 @@ object EngineEnv {
     /**
      * Env for the chosen accelerator: NPU precision knobs (ggml-hexagon's
      * GGML_HEXAGON_MM_SELECT / FA_SELECT / OPLOWER / OPFILTER) and which
-     * acestep stages stay on the CPU (ACE_CPU_STAGES, native patch 0002).
+     * acestep stages run on another device than the engine's
+     * (ACE_STAGE_DEVICES, native patch 0004).
      */
     fun acceleratorEnv(s: io.github.uni404x64.synthkit404.data.EngineSettings): Map<String, String> {
         val env = LinkedHashMap<String, String>()
-        if (s.backend != Backend.CPU) {
-            val cpuStages = buildList {
-                if (s.lmOnCpu) add(EngineDefaults.LM_STAGE)
-                if (s.vaeOnCpu) { add("VAE"); add("VAE-Enc") }
-            }
-            if (cpuStages.isNotEmpty()) env["ACE_CPU_STAGES"] = cpuStages.joinToString(",")
+        stageDevices(s).takeIf { it.isNotEmpty() }?.let { m ->
+            env["ACE_STAGE_DEVICES"] = m.entries.joinToString(",") { "${it.key}=${it.value}" }
         }
         if (s.backend == Backend.HEXAGON) {
             // 3 = INT8 W8A8 HMX, 2 = FP16 HMX, 1 = HVX only (each falls back HVX -> CPU per op).
@@ -86,6 +94,26 @@ object EngineEnv {
         }
         return env
     }
+
+    /** Stage label -> ggml device for the stages that leave the engine's device. */
+    fun stageDevices(s: io.github.uni404x64.synthkit404.data.EngineSettings): Map<String, String> {
+        val m = LinkedHashMap<String, String>()
+        if (s.lmOnCpu && s.backend != Backend.CPU) m[EngineDefaults.LM_STAGE] = "CPU"
+        val vae = when (s.vaeDevice) {
+            VaeDevice.CPU -> if (s.backend != Backend.CPU) "CPU" else null
+            VaeDevice.VULKAN -> if (s.backend != Backend.VULKAN) Backend.VULKAN.ggmlDevice else null
+            VaeDevice.SAME -> null
+        }
+        if (vae != null) { m["VAE"] = vae; m["VAE-Enc"] = vae }
+        return m
+    }
+
+    /** Backends whose modules the engine needs: its own, plus Vulkan for a Vulkan VAE. */
+    fun launchBackends(s: io.github.uni404x64.synthkit404.data.EngineSettings): Set<Backend> =
+        buildSet {
+            add(s.backend)
+            if (s.vaeDevice == VaeDevice.VULKAN) add(Backend.VULKAN)
+        }
 
     fun nativeDir(context: Context) = File(context.applicationInfo.nativeLibraryDir)
 

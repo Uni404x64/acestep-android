@@ -3,6 +3,7 @@ package io.github.uni404x64.synthkit404.data
 import android.content.Context
 import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineDefaults
+import io.github.uni404x64.synthkit404.engine.VaeDevice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,8 +28,8 @@ data class EngineSettings(
     val hexagonPrecision: String = EngineDefaults.HEXAGON_PRECISION,
     /** GGML_HEXAGON_OPFILTER regex: ops matching it stay on the CPU. Blank = none. */
     val hexagonOpFilter: String = "",
-    /** Run the audio decoder (VAE) on the CPU when a GPU/NPU backend is picked. */
-    val vaeOnCpu: Boolean = EngineDefaults.VAE_ON_CPU,
+    /** Where the audio decoder (VAE) runs: same device as the engine, CPU, or Vulkan GPU. */
+    val vaeDevice: VaeDevice = EngineDefaults.VAE_DEVICE,
     /** Run the 5 Hz LM on the CPU when a GPU/NPU backend is picked (ACE_CPU_STAGES=LM). */
     val lmOnCpu: Boolean = false,
     /** --no-batch-cfg: run CFG's cond and uncond passes separately (LM + DiT) instead of as a batch of 2. */
@@ -71,7 +72,7 @@ class AppSettings(context: Context) {
             hexagonPrecision = prefs.getString("hex_precision", null)
                 ?.takeIf { it in EngineDefaults.HEXAGON_PRECISIONS } ?: d.hexagonPrecision,
             hexagonOpFilter = prefs.getString("hex_opfilter", "") ?: "",
-            vaeOnCpu = prefs.getBoolean("vae_on_cpu", d.vaeOnCpu),
+            vaeDevice = VaeDevice.of(prefs.getString("vae_device", null)) ?: d.vaeDevice,
             lmOnCpu = prefs.getBoolean("lm_on_cpu", d.lmOnCpu),
             noBatchCfg = prefs.getBoolean("no_batch_cfg", d.noBatchCfg),
             skipLm = prefs.getBoolean("skip_lm", d.skipLm),
@@ -88,6 +89,10 @@ class AppSettings(context: Context) {
         if (v >= SETTINGS_VERSION) return
         val e = prefs.edit()
         if (v < 2 && prefs.getString("hex_precision", null) == "fp16") e.putString("hex_precision", "fp32")
+        // v3: the VAE-on-CPU switch became a 3-way device picker.
+        if (v < 3 && prefs.contains("vae_on_cpu")) {
+            e.putString("vae_device", if (prefs.getBoolean("vae_on_cpu", true)) "cpu" else "same").remove("vae_on_cpu")
+        }
         e.putInt("settings_version", SETTINGS_VERSION).apply()
     }
 
@@ -107,7 +112,7 @@ class AppSettings(context: Context) {
             .putBoolean("hex_hostbuf", s.hexagonHostBuf)
             .putString("hex_precision", s.hexagonPrecision)
             .putString("hex_opfilter", s.hexagonOpFilter)
-            .putBoolean("vae_on_cpu", s.vaeOnCpu)
+            .putString("vae_device", s.vaeDevice.id)
             .putBoolean("lm_on_cpu", s.lmOnCpu)
             .putBoolean("no_batch_cfg", s.noBatchCfg)
             .putBoolean("skip_lm", s.skipLm)
@@ -116,6 +121,6 @@ class AppSettings(context: Context) {
     }
 
     companion object {
-        const val SETTINGS_VERSION = 2
+        const val SETTINGS_VERSION = 3
     }
 }
