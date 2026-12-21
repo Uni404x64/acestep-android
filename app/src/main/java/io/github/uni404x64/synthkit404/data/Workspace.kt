@@ -18,15 +18,19 @@ import kotlinx.serialization.json.Json
 
 /**
  * Generation settings that map 1:1 to real ace-server AceRequest fields
- * (native/acestep.cpp/src/request.h). Text fields: blank = auto.
+ * (native/acestep.cpp/src/request.h). Text fields: blank = auto, which means
+ * the field is left out of the request and ace-server picks:
+ * inference_steps 0 -> turbo 8 / base+sft 50, guidance_scale 0 -> 1.0,
+ * shift 0 -> turbo 3.0 / base+sft 1.0 (pipeline-synth-ops.cpp).
  */
 @Serializable
 data class GenSettings(
     val duration: String = "30",       // duration (s)
     val bpm: String = "",              // bpm
     val seed: String = "-1",           // seed
-    val steps: String = "8",           // inference_steps
-    val guidance: String = "",         // guidance_scale (blank = model default)
+    val steps: String = "",            // inference_steps (blank = auto)
+    val guidance: String = "",         // guidance_scale (blank = auto)
+    val shift: String = "",            // shift (blank = auto)
     val lmCfg: String = "2.0",         // lm_cfg_scale
     val format: String = "mp3",        // output_format: mp3 | wav16
     val vocalLanguage: String = "",    // vocal_language
@@ -34,7 +38,28 @@ data class GenSettings(
     val timeSignature: String = "",    // timesignature (beats per bar)
     val lmTemperature: String = "0.85",// lm_temperature
     val lmTopP: String = "0.9",        // lm_top_p
-)
+    val lmTopK: String = "",           // lm_top_k (blank/0 = off)
+    /** Bumped when a default changes so old saved values get migrated once. */
+    val version: Int = CURRENT_VERSION,
+) {
+    companion object {
+        const val CURRENT_VERSION = 2
+
+        /**
+         * One-time cleanup of values saved by older builds: steps "8" was a
+         * hard default (wrong for base/SFT), and a guidance of 7.0 from the
+         * desktop WebUI doubles DiT work and oversaturates a turbo model.
+         */
+        fun migrate(g: GenSettings, turboDit: Boolean): GenSettings {
+            if (g.version >= CURRENT_VERSION) return g
+            var m = g
+            if (m.steps.trim() == "8") m = m.copy(steps = "")
+            val gs = m.guidance.trim().toFloatOrNull()
+            if (gs != null && (gs == 7f || (turboDit && gs > 1f))) m = m.copy(guidance = "")
+            return m.copy(version = CURRENT_VERSION)
+        }
+    }
+}
 
 @Serializable
 data class Workspace(
@@ -53,17 +78,19 @@ data class Workspace(
         caption = caption().ifBlank { "instrumental" },
         lyrics = lyrics,
         durationSec = gen.duration.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 600) ?: 0,
-        bpm = gen.bpm.trim().toIntOrNull()?.coerceIn(0, 300) ?: 0,
+        bpm = gen.bpm.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 300) ?: 0,
         keyScale = gen.keyScale.trim(),
         timeSignature = gen.timeSignature.trim(),
         vocalLanguage = gen.vocalLanguage.trim(),
         seed = gen.seed.trim().toLongOrNull() ?: -1,
-        steps = gen.steps.trim().toIntOrNull()?.coerceIn(1, 200) ?: 8,
+        steps = gen.steps.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 100) ?: 0,
         format = gen.format,
-        guidanceScale = gen.guidance.trim().toFloatOrNull() ?: 0f,
+        guidanceScale = gen.guidance.trim().toFloatOrNull()?.coerceIn(0f, 30f) ?: 0f,
+        shift = gen.shift.trim().toFloatOrNull()?.coerceIn(0f, 10f) ?: 0f,
         lmCfgScale = gen.lmCfg.trim().toFloatOrNull() ?: 2.0f,
         lmTemperature = gen.lmTemperature.trim().toFloatOrNull() ?: 0.85f,
         lmTopP = gen.lmTopP.trim().toFloatOrNull() ?: 0.9f,
+        lmTopK = gen.lmTopK.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 1000) ?: 0,
         uiPrompt = prompt,
         uiTags = activeTags,
     )
@@ -109,7 +136,16 @@ class WorkspaceStore(context: Context) {
 
     fun updateGen(block: (GenSettings) -> GenSettings) = update { it.copy(gen = block(it.gen)) }
 
+    /** Run once at startup, when the selected DiT is known. */
+    fun migrate(turboDit: Boolean) = updateGen { GenSettings.migrate(it, turboDit) }
+
     private fun load(): Workspace = prefs.getString("state", null)
-        ?.let { runCatching { json.decodeFromString<Workspace>(it) }.getOrNull() }
+        ?.let { raw ->
+            runCatching {
+                val ws = json.decodeFromString<Workspace>(raw)
+                // Saved before GenSettings had a version: mark it for migration.
+                if (!raw.contains("\"version\"")) ws.copy(gen = ws.gen.copy(version = 1)) else ws
+            }.getOrNull()
+        }
         ?: Workspace()
 }

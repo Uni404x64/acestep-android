@@ -72,6 +72,16 @@ object ModelCatalog {
 
     fun pack(id: String) = PACKS.firstOrNull { it.id == id } ?: PACKS.first()
 
+    /** The DiT the next render will ask for: the picked file, else the pack's. */
+    fun ditInUse(ditModel: String, packId: String): String =
+        ditModel.ifBlank { pack(packId).files.firstOrNull { ModelRole.of(it) == ModelRole.DIT }.orEmpty() }
+
+    /**
+     * Name-based hint only (ace-server reads acestep.is_turbo from the GGUF).
+     * Used for UI warnings and the one-time settings migration.
+     */
+    fun isTurbo(fileName: String): Boolean = fileName.lowercase().contains("turbo")
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)

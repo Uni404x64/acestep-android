@@ -31,48 +31,6 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
-/** What the Create screen asks for. Zero / blank means "let the LM decide". */
-data class CreateRequest(
-    val caption: String,
-    val lyrics: String,
-    val durationSec: Int = 30, // 0 = auto
-    val bpm: Int = 0,
-    val keyScale: String = "",
-    val timeSignature: String = "",
-    val vocalLanguage: String = "",
-    val seed: Long = -1,
-    val steps: Int = 8,
-    val format: String = "mp3", // mp3 | wav16
-    val guidanceScale: Float = 0f, // 0 = model default
-    val lmCfgScale: Float = 2.0f,
-    val lmTemperature: Float = 0.85f,
-    val lmTopP: Float = 0.9f,
-    /** What the user typed and which tags were on, for Library "Reapply". */
-    val uiPrompt: String = "",
-    val uiTags: List<String> = emptyList(),
-) {
-    fun toAceRequest(lmModel: String, ditModel: String, lmMode: String = "generate"): JsonObject = buildJsonObject {
-        put("caption", caption)
-        put("lyrics", lyrics)
-        if (durationSec > 0) put("duration", durationSec.toDouble())
-        if (bpm > 0) put("bpm", bpm)
-        if (keyScale.isNotBlank()) put("keyscale", keyScale)
-        // ACE-Step wants beats per bar ("4"), not "4/4".
-        if (timeSignature.isNotBlank()) put("timesignature", timeSignature.substringBefore('/').trim())
-        if (vocalLanguage.isNotBlank()) put("vocal_language", vocalLanguage)
-        put("seed", seed)
-        put("inference_steps", steps)
-        if (guidanceScale > 0f) put("guidance_scale", guidanceScale)
-        put("lm_cfg_scale", lmCfgScale)
-        put("lm_temperature", lmTemperature)
-        put("lm_top_p", lmTopP)
-        put("output_format", format)
-        put("lm_mode", lmMode)
-        if (lmModel.isNotBlank()) put("lm_model", lmModel)
-        if (ditModel.isNotBlank()) put("synth_model", ditModel)
-    }
-}
-
 data class Track(
     val dir: File,
     val audio: File,
@@ -213,6 +171,7 @@ class GenerationQueue(
 
             // Stage 1: LM composes metadata, lyrics and audio codes.
             setState(id, GenState.Running("Composing", null, started))
+            engine.note("POST /lm ${logJson(ace)}")
             val lmBytes = runRemote(client) { client.submitLm(ace) }.body
             val stage1 = AceStepNativeClient.parseLmResult(lmBytes).firstOrNull()
                 ?: throw IOException("LM returned no result")
@@ -220,6 +179,7 @@ class GenerationQueue(
 
             // Stage 2: DiT + VAE render the audio from the enriched request.
             setState(id, GenState.Running("Synthesizing", null, started))
+            engine.note("POST /synth ${logJson(stage1)}")
             val synth = runRemote(client) { client.submitSynth(stage1) }
             val parts = Multipart.parse(synth.contentType, synth.body)
             val audio = parts.firstOrNull { it.contentType.startsWith("audio/") }
@@ -241,6 +201,7 @@ class GenerationQueue(
                     crashed -> "The engine stopped mid-render (likely out of memory or a GPU driver crash)."
                     else -> t.message ?: t.javaClass.simpleName
                 }
+                engine.note("Render failed: ${t.javaClass.simpleName}: ${t.message}")
                 setState(id, GenState.Failed(msg, engine.tail(20), crashed))
             }
         } finally {
@@ -267,7 +228,13 @@ class GenerationQueue(
             val s = settings.value
             engine.resetProgress()
             engine.expectedCodes = 0
-            val res = runRemote(client) { client.submitLm(request.toAceRequest(s.lmModel, s.ditModel, lmMode = "format")) }
+            val req = request.toAceRequest(s.lmModel, s.ditModel, lmMode = "format")
+            engine.note("POST /lm ${logJson(req)}")
+            val res = try {
+                runRemote(client) { client.submitLm(req) }
+            } catch (t: Throwable) {
+                engine.note("Format failed: ${t.javaClass.simpleName}: ${t.message}"); throw t
+            }
             AceStepNativeClient.parseLmResult(res.body).firstOrNull() ?: throw IOException("LM returned no result")
         } finally {
             currentRemoteId = null
@@ -285,6 +252,19 @@ class GenerationQueue(
             EngineService.release(context, EngineService.Reason.RENDER)
         }
     }
+
+    /** Payload for the console: long strings (codes, lyrics) cut short. */
+    private fun logJson(o: JsonObject): String = buildJsonObject {
+        for ((k, v) in o) {
+            val c = (v as? JsonPrimitive)?.takeIf { it.isString }?.content
+            when {
+                c == null -> put(k, v)
+                k == "audio_codes" && c.isNotEmpty() -> put(k, "<${c.count { it == ',' } + 1} codes>")
+                c.length > 120 -> put(k, c.take(120).replace("\n", " / ") + "… (${c.length} chars)")
+                else -> put(k, c.replace("\n", " / "))
+            }
+        }
+    }.toString()
 
     private fun checkCancel() { if (cancelRequested) throw IOException("cancelled") }
 

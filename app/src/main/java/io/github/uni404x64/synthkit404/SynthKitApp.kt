@@ -8,6 +8,7 @@ import io.github.uni404x64.synthkit404.data.UiPrefs
 import io.github.uni404x64.synthkit404.data.WorkspaceStore
 import io.github.uni404x64.synthkit404.engine.EngineController
 import io.github.uni404x64.synthkit404.engine.GenerationQueue
+import io.github.uni404x64.synthkit404.models.ModelCatalog
 import io.github.uni404x64.synthkit404.models.ModelDownloader
 import io.github.uni404x64.synthkit404.models.ModelStore
 import io.github.uni404x64.synthkit404.player.TrackPlayer
@@ -40,6 +41,9 @@ class SynthKitApp : Application() {
         ui = UiPrefs(this)
         workspace = WorkspaceStore(this)
         library = LibraryStore { queue.libraryDir }
+        settings.value.let { s ->
+            workspace.migrate(ModelCatalog.isTurbo(ModelCatalog.ditInUse(s.ditModel, s.packId)))
+        }
         CrashLog.context = { engine.tail(30) }
     }
 

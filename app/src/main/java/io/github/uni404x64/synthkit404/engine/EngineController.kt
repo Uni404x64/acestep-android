@@ -231,6 +231,9 @@ class EngineController(
     private fun freePort(): Int =
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
 
+    /** App-side line in the console (outgoing payloads, client errors). */
+    fun note(line: String) = appendLog("[App] $line")
+
     /** Last lines for an error report. */
     fun tail(n: Int = 15): String = _log.value.takeLast(n).joinToString("\n")
 }

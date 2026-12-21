@@ -1,6 +1,24 @@
 package io.github.uni404x64.synthkit404.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -64,13 +82,17 @@ import io.github.uni404x64.synthkit404.ui.theme.buildPalette
 import kotlinx.coroutines.delay
 import kotlin.math.exp
 
-enum class Overlay(val title: String) {
-    LIBRARY("🎵  Library"),
-    CUSTOMIZE("🎨  Customize"),
-    SETTINGS("⚙  Settings"),
-    OUTPUT("📊  Output"),
-    TAGS("🏷  Tags"),
-    BYOB("🍺  Bring Your Own Bot"),
+/**
+ * One overlay at a time. [fromTop] says which edge it came from, so a swipe
+ * back toward that edge closes it; [fullScreen] drops the panel margins.
+ */
+enum class Overlay(val title: String, val fromTop: Boolean, val fullScreen: Boolean = false) {
+    LIBRARY("🎵  Library", fromTop = true),
+    CUSTOMIZE("🎨  Customize", fromTop = true),
+    SETTINGS("⚙  Generation", fromTop = false),
+    PHONE("📱  Phone Settings", fromTop = false, fullScreen = true),
+    TAGS("🏷  Tags", fromTop = false),
+    BYOB("🍺  Bring Your Own Bot", fromTop = false),
 }
 
 // The v8 WebUI's trash talk, shown on the Generate button from the 5th render.
@@ -120,7 +142,8 @@ fun Shell() {
         var completeFlash by remember { mutableStateOf(false) }
         LaunchedEffect(doneCount) {
             if (doneCount > seenDone) {
-                overlay = Overlay.OUTPUT
+                LibraryNav.tab = 0
+                overlay = Overlay.LIBRARY
                 if (ui.autoPlay) {
                     (doneJobs.last().state as? GenState.Done)?.let { st ->
                         app.player.play(st.track)
@@ -144,7 +167,7 @@ fun Shell() {
             AnimatedBackground(ui, palette, paused = generating)
 
             Column(Modifier.fillMaxSize().imePadding()) {
-                TopBar(overlay, ::toggle)
+                TopBar(overlay, ::toggle, badge = doneCount)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     WorkspaceCard(
                         generating = generating,
@@ -161,7 +184,6 @@ fun Shell() {
                         backendLabel = settings.backend.label.substringBefore(" "),
                         running = jobs.lastOrNull { it.state is GenState.Running }?.state as? GenState.Running,
                         queued = jobs.count { it.state is GenState.Queued },
-                        outputs = doneCount,
                         completeFlash = completeFlash,
                     )
                 }
@@ -178,23 +200,23 @@ fun Shell() {
 @Composable
 private fun OverlayContent(o: Overlay, open: (Overlay?) -> Unit) {
     when (o) {
-        Overlay.LIBRARY -> LibraryPanel(onReapplied = { open(null) })
+        Overlay.LIBRARY -> HistoryPanel(onReapplied = { open(null) })
         Overlay.CUSTOMIZE -> CustomizePanel()
         Overlay.SETTINGS -> SettingsPanel()
-        Overlay.OUTPUT -> OutputPanel()
+        Overlay.PHONE -> PhonePanel()
         Overlay.TAGS -> TagsSheet(onDone = { open(null) })
         Overlay.BYOB -> ByobSheet(onClose = { open(null) })
     }
 }
 
 @Composable
-private fun TopBar(overlay: Overlay?, toggle: (Overlay) -> Unit) {
+private fun TopBar(overlay: Overlay?, toggle: (Overlay) -> Unit, badge: Int) {
     val p = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CornerButton("🎵", overlay == Overlay.LIBRARY, { toggle(Overlay.LIBRARY) })
+        CornerButton("🎵", overlay == Overlay.LIBRARY, { toggle(Overlay.LIBRARY) }, badge = badge)
         Text(
             "SYNTHKIT 404",
             modifier = Modifier.weight(1f),
@@ -216,7 +238,6 @@ private fun BottomBar(
     backendLabel: String,
     running: GenState.Running?,
     queued: Int,
-    outputs: Int,
     completeFlash: Boolean,
 ) {
     val p = LocalPalette.current
@@ -259,7 +280,7 @@ private fun BottomBar(
                 }
                 Text(status, color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            CornerButton("📊", overlay == Overlay.OUTPUT, { toggle(Overlay.OUTPUT) }, badge = outputs)
+            CornerButton("📱", overlay == Overlay.PHONE, { toggle(Overlay.PHONE) })
         }
     }
 }
@@ -300,36 +321,121 @@ private fun ProgressHairline(running: GenState.Running?, completeFlash: Boolean)
     }
 }
 
-/** Dim scrim + one glass panel. Tap outside, Back, or the same button closes it. */
+/**
+ * Dim scrim + one glass panel. Tap outside, Back, ✕, or swipe it back toward
+ * the edge it came from. The swipe is deliberate: the panel follows the
+ * finger (from the grab handle, or once the content can't scroll any
+ * further) and only closes past a third of its height, or on a fast fling
+ * that has already moved it a little. Anything less springs back.
+ */
 @Composable
 private fun OverlayHost(o: Overlay, onClose: () -> Unit, content: @Composable () -> Unit) {
     val p = LocalPalette.current
     val none = remember { MutableInteractionSource() }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val dir = if (o.fromTop) -1f else 1f            // closing direction on screen
+    var offset by remember(o) { mutableFloatStateOf(0f) }
+    var heightPx by remember { mutableFloatStateOf(1f) }
+    var closing by remember(o) { mutableStateOf(false) }
+    val minMovePx = with(density) { 56.dp.toPx() }
+    val flingPx = with(density) { 1800.dp.toPx() }  // per second
+
+    fun moveBy(delta: Float): Float {
+        // Only toward the closing edge; never past the resting spot.
+        val next = if (dir > 0) (offset + delta).coerceAtLeast(0f) else (offset + delta).coerceAtMost(0f)
+        val used = next - offset
+        offset = next
+        return used
+    }
+
+    fun settle(velocity: Float) {
+        if (closing) return
+        val travelled = offset * dir
+        val fast = velocity * dir > flingPx && travelled > minMovePx
+        if (travelled > heightPx / 3f || fast) {
+            closing = true
+            scope.launch {
+                animate(offset, dir * heightPx, animationSpec = tween(180)) { v, _ -> offset = v }
+                onClose()
+            }
+        } else if (offset != 0f) {
+            scope.launch { animate(offset, 0f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> offset = v } }
+        }
+    }
+
+    val nested = remember(o) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Panel already pulled: scrolling back moves the panel first.
+                if (source != NestedScrollSource.UserInput || offset == 0f) return Offset.Zero
+                if (available.y * dir >= 0f) return Offset.Zero
+                return Offset(0f, moveBy(available.y))
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                // Content hit its end: the leftover drag pulls the panel.
+                if (source != NestedScrollSource.UserInput || available.y * dir <= 0f) return Offset.Zero
+                return Offset(0f, moveBy(available.y))
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (offset == 0f) return Velocity.Zero
+                settle(available.y)
+                return available
+            }
+        }
+    }
+
+    val progress = (offset * dir / heightPx).coerceIn(0f, 1f)
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize()
-                .background(Color.Black.copy(alpha = if (p.light) 0.35f else 0.6f))
+                .background(Color.Black.copy(alpha = (if (p.light) 0.35f else 0.6f) * (1f - progress)))
                 .clickable(interactionSource = none, indication = null, onClick = onClose),
         )
+        val shape = RoundedCornerShape(if (o.fullScreen) 0.dp else 18.dp)
         Column(
             Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .then(if (o.fullScreen) Modifier else Modifier.statusBarsPadding())
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(start = 10.dp, end = 10.dp, top = 36.dp, bottom = 10.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .then(
+                    if (o.fullScreen) Modifier
+                    else Modifier.padding(start = 10.dp, end = 10.dp, top = 36.dp, bottom = 10.dp),
+                )
+                .onSizeChanged { heightPx = it.height.toFloat().coerceAtLeast(1f) }
+                .offset { IntOffset(0, offset.roundToInt()) }
+                .clip(shape)
                 .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.94f)))
-                .clickable(interactionSource = none, indication = null, onClick = {}),
+                .clickable(interactionSource = none, indication = null, onClick = {})
+                .nestedScroll(nested),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // Grab handle + title: always draggable, even when the content isn't.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (o.fullScreen) Modifier.statusBarsPadding() else Modifier)
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { d -> moveBy(d) },
+                        onDragStopped = { v -> settle(v) },
+                    ),
             ) {
-                Text(o.title, color = p.accent, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                    modifier = Modifier.weight(1f))
-                TextButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
-                    Text("✕", color = p.text2, fontSize = 18.sp)
+                Box(
+                    Modifier.padding(top = 6.dp).align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp).clip(CircleShape).background(p.text3),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(o.title, color = p.accent, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                        Text("✕", color = p.text2, fontSize = 18.sp)
+                    }
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }

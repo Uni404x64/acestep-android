@@ -146,7 +146,13 @@ class ByobTest {
         assertEquals(w0.gen.steps, untouched.steps); assertEquals(w0.gen.seed, untouched.seed)
         assertEquals(w0.gen.lmCfg, untouched.lmCfg); assertEquals(w0.gen.format, untouched.format)
         val set = Byob.apply(Byob.parse("{\"inference_steps\": 500, \"seed\": 42, \"lm_top_p\": 1.7, \"audio_format\": \"wav\"}"), w0, true).workspace.gen
-        assertEquals("200", set.steps); assertEquals("42", set.seed); assertEquals("1", set.lmTopP); assertEquals("wav16", set.format)
+        assertEquals("100", set.steps); assertEquals("42", set.seed); assertEquals("1", set.lmTopP); assertEquals("wav16", set.format)
+    }
+
+    @Test fun ditAutoFieldsClear() {
+        val w0 = iterating.copy(gen = iterating.gen.copy(guidance = "7", shift = "1", lmTopK = "40"))
+        val g = Byob.apply(Byob.parse("{\"inference_steps\": 0, \"guidance_scale\": 0, \"shift\": null, \"lm_top_k\": 0}"), w0, true).workspace.gen
+        assertEquals("", g.steps); assertEquals("", g.guidance); assertEquals("", g.shift); assertEquals("", g.lmTopK)
     }
 
     @Test fun aiSuggestedCapEvictsOldestNonFavorite() {

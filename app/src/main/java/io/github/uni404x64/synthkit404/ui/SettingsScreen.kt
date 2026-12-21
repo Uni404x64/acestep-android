@@ -179,13 +179,13 @@ private fun engineText(st: EngineState): String = when (st) {
     is EngineState.Failed -> st.message
 }
 
-private fun isIgnoringBattery(context: Context): Boolean {
+internal fun isIgnoringBattery(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     return pm.isIgnoringBatteryOptimizations(context.packageName)
 }
 
 @SuppressLint("BatteryLife") // sideloaded music renderer: long jobs are the whole point
-private fun requestIgnoreBattery(context: Context) {
+internal fun requestIgnoreBattery(context: Context) {
     val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
     runCatching { context.startActivity(i) }
         .onFailure { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }

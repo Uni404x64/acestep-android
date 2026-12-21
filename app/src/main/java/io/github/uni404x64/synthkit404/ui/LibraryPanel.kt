@@ -2,6 +2,8 @@ package io.github.uni404x64.synthkit404.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,6 +42,28 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** Which half of the 🎵 panel shows: 0 = this session, 1 = all songs. */
+object LibraryNav {
+    var tab by mutableIntStateOf(1)
+}
+
+/** 🎵 Library: this session's renders (was the 📊 Output panel) plus every saved song. */
+@Composable
+fun HistoryPanel(onReapplied: () -> Unit) {
+    val app = SynthKitApp.instance
+    val jobs by app.queue.jobs.collectAsStateWithLifecycle()
+    val session = jobs.size
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(if (session > 0) "This session ($session)" else "This session", LibraryNav.tab == 0, { LibraryNav.tab = 0 })
+            Pill("All songs", LibraryNav.tab == 1, { LibraryNav.tab = 1 })
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp)) {
+            if (LibraryNav.tab == 0) OutputPanel() else LibraryPanel(onReapplied)
+        }
+    }
+}
 
 /** Every saved render, newest first. Played tracks dim; stars never expand a card. */
 @Composable

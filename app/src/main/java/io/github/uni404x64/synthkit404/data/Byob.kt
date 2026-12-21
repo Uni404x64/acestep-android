@@ -271,11 +271,34 @@ ENGINE GUARDRAIL:
         }
 
         // Engine overrides: only when the JSON names them -------------------
-        (field("inference_steps", "steps") as? Field.Value)?.text?.toDoubleOrNull()?.let {
-            g = g.copy(steps = it.toInt().coerceIn(1, 200).toString()); n++
+        // 0 / null / "auto" = let ace-server pick from the model (turbo 8, base/sft 50); it caps at 100.
+        when (val f = field("inference_steps", "steps")) {
+            is Field.Value -> f.text.toDoubleOrNull()?.let {
+                val v = it.toInt()
+                g = g.copy(steps = if (v <= 0) "" else v.coerceAtMost(100).toString()); n++
+            }
+            Field.Auto -> { g = g.copy(steps = ""); n++ }
+            Field.Absent -> {}
+        }
+        when (val f = field("shift", "timestep_shift")) {
+            is Field.Value -> f.text.toDoubleOrNull()?.let {
+                g = g.copy(shift = if (it <= 0.0) "" else fmt(it.coerceAtMost(10.0))); n++
+            }
+            Field.Auto -> { g = g.copy(shift = ""); n++ }
+            Field.Absent -> {}
+        }
+        when (val f = field("lm_top_k", "top_k")) {
+            is Field.Value -> f.text.toDoubleOrNull()?.let {
+                val v = it.toInt()
+                g = g.copy(lmTopK = if (v <= 0) "" else v.coerceAtMost(1000).toString()); n++
+            }
+            Field.Auto -> { g = g.copy(lmTopK = ""); n++ }
+            Field.Absent -> {}
         }
         when (val f = field("guidance_scale", "guidance")) {
-            is Field.Value -> f.text.toDoubleOrNull()?.let { g = g.copy(guidance = fmt(it.coerceIn(0.0, 30.0))); n++ }
+            is Field.Value -> f.text.toDoubleOrNull()?.let {
+                g = g.copy(guidance = if (it <= 0.0) "" else fmt(it.coerceAtMost(30.0))); n++
+            }
             Field.Auto -> { g = g.copy(guidance = ""); n++ }
             Field.Absent -> {}
         }

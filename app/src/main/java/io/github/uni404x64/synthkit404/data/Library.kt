@@ -41,8 +41,11 @@ data class LibraryItem(
             duration = r[ "duration"]?.jsonPrimitive?.doubleOrNull?.toInt()?.toString() ?: "",
             bpm = r["bpm"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
             seed = seed.toString(),
-            steps = r["inference_steps"]?.jsonPrimitive?.intOrNull?.toString() ?: current.gen.steps,
+            // Left out of the request = it was on auto.
+            steps = r["inference_steps"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
             guidance = r["guidance_scale"]?.jsonPrimitive?.floatOrNull?.takeIf { it > 0f }?.toString() ?: "",
+            shift = r["shift"]?.jsonPrimitive?.floatOrNull?.takeIf { it > 0f }?.toString() ?: "",
+            lmTopK = r["lm_top_k"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
             lmCfg = num("lm_cfg_scale").ifBlank { current.gen.lmCfg },
             format = r.str("output_format") ?: current.gen.format,
             vocalLanguage = r.str("vocal_language").orEmpty(),

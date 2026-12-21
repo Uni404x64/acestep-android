@@ -96,7 +96,8 @@ fun WorkspaceCard(
         val missing = app.models.missingRoles()
         if (missing.isNotEmpty()) {
             toast("Models needed first: ${missing.joinToString { it.label }}")
-            openOverlay(Overlay.SETTINGS)
+            PhoneNav.startTab = PhoneNav.MODELS
+            openOverlay(Overlay.PHONE)
             return
         }
         app.queue.submit(ws.toRequest())
@@ -120,9 +121,25 @@ fun WorkspaceCard(
         }
     }
 
+    val dlState by app.downloader.state.collectAsStateWithLifecycle()
+    val settingsState by app.settings.state.collectAsStateWithLifecycle()
+    val missingModels = remember(dlState, settingsState.sharedModelDir, settingsState.packId, doneCount) {
+        app.models.missingRoles()
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
+        if (missingModels.isNotEmpty()) {
+            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Text("Models needed", color = p.yellow, fontWeight = FontWeight.SemiBold)
+                DimText("Missing: ${missingModels.joinToString { it.label }}. The Mobile Fast Pack is about 3.5 GB.")
+                GhostButton("📦 Get models", onClick = {
+                    PhoneNav.startTab = PhoneNav.MODELS
+                    openOverlay(Overlay.PHONE)
+                }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
+        }
         GlassCard(Modifier.fillMaxWidth()) {
             // 1. Mode pills
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
