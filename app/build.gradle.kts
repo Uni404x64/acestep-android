@@ -125,3 +125,34 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+
+/**
+ * THIRD_PARTY_NOTICES.md lives once, at the repo root. This copies it into
+ * the APK's assets at build time (generated source dir), so the in-app
+ * viewer can never drift from the file in git.
+ */
+abstract class SyncNotices : DefaultTask() {
+    @get:InputFile
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile
+        out.mkdirs()
+        source.get().asFile.copyTo(File(out, "THIRD_PARTY_NOTICES.md"), overwrite = true)
+    }
+}
+
+val syncNotices = tasks.register<SyncNotices>("syncNotices") {
+    source.set(rootProject.layout.projectDirectory.file("THIRD_PARTY_NOTICES.md"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(syncNotices, SyncNotices::outputDir)
+    }
+}

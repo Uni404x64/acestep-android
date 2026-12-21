@@ -101,6 +101,8 @@ private fun SetupTab(onGo: (Int) -> Unit) {
     val dl by app.downloader.state.collectAsStateWithLifecycle()
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
+    var showNotices by remember { mutableStateOf(false) }
+    if (showNotices) NoticesDialog(onDismiss = { showNotices = false })
 
     val missing = remember(dl, s.sharedModelDir, s.packId, tick) { app.models.missingRoles() }
     val battery = remember(tick) { isIgnoringBattery(context) }
@@ -178,6 +180,9 @@ private fun SetupTab(onGo: (Int) -> Unit) {
         }
         item {
             DimText("Generation values (steps, guidance, LM settings) live under ⚙ in the bottom-left corner.")
+        }
+        item {
+            GhostButton("📜 Licenses & Third-Party Notices", onClick = { showNotices = true }, modifier = Modifier.fillMaxWidth())
         }
     }
 }

@@ -80,6 +80,44 @@ done < "$A/01-license-files.txt"
 
 ls -la "$A" "$A/licenses" | head -200
 
+# 6. Targeted reads: SDK readme / notices, licensing headers of the SDK
+#    headers our generated code includes, the generated stub/skel heads,
+#    and the Hexagon toolchain's target C library.
+TOOLS="${HEXAGON_TOOLS_ROOT:-$SDK/tools/HEXAGON_Tools/21.0.04}"
+{
+  echo "== tools available: strings=$(command -v strings || echo none) file=$(command -v file || echo none)"
+  echo; echo "== $SDK/readme.txt"; cat "$SDK/readme.txt"
+  echo; echo "== any license/eula/terms file anywhere under the SDK (depth 12)"
+  find "$SDK" -maxdepth 12 -type f \( -iname '*licen*' -o -iname '*eula*' -o -iname '*terms*' -o -iname '*agreement*' \) 2>/dev/null | head -50
+  echo; echo "== Hexagon Tools NOTICE.txt: first 120 lines"; head -120 "$TOOLS/NOTICE.txt"
+  echo; echo "== NOTICE.txt section titles / Qualcomm mentions"
+  grep -n -iE '^(=+|-{5,}|[A-Za-z0-9 ._/+-]{3,60}:?$)|qualcomm|proprietary|confidential|redistribut' "$TOOLS/NOTICE.txt" | head -150
+  for h in incs/remote.h incs/AEEStdDef.h incs/stddef/AEEStdDef.h incs/AEEStdErr.h incs/HAP_farf.h incs/HAP_power.h incs/HAP_compute_res.h incs/dspqueue.h incs/rpcmem.h incs/qurt.h incs/stddef/AEEStdErr.h; do
+    [ -f "$SDK/$h" ] || continue
+    echo; echo "== head of $SDK/$h"; head -40 "$SDK/$h"
+  done
+  echo; echo "== which SDK headers carry which license words (incs/, counts)"
+  for w in "Confidential" "All Rights Reserved" "BSD" "Redistribution and use" "SPDX-License-Identifier"; do
+    echo "$w: $(grep -rl "$w" "$SDK/incs" 2>/dev/null | wc -l)"
+  done
+  grep -rh "SPDX-License-Identifier" "$SDK/incs" 2>/dev/null | sort | uniq -c | head
+  echo; echo "== generated stub/skel heads"
+  for f in $(find "$BUILD" -name 'htp_iface_stub.c' -o -name 'htp_iface_skel.c' 2>/dev/null | sort | head -2); do echo "-- $f"; head -15 "$f"; done
+  echo; echo "== Hexagon target libs dir and docs"
+  ls "$TOOLS/Tools/target/hexagon/lib" 2>/dev/null | head -40
+  ls "$TOOLS/Tools/target/hexagon/lib/v79/G0/pic" 2>/dev/null | head -40
+  find "$TOOLS" -maxdepth 4 -iname '*licen*' -o -maxdepth 4 -iname '*notice*' 2>/dev/null | head
+  echo; echo "== strings in shipped skel (copyright/license)"
+  if command -v strings >/dev/null; then strings -n 8 "$OUTLIB/libggml-htp-v79.so" | grep -iE 'copyright|qualcomm|licen|confidential|proprietary|picolibc|musl|newlib' | sort -u | head -40
+  else python3 - "$OUTLIB/libggml-htp-v79.so" <<'PY'
+import re,sys
+d=open(sys.argv[1],'rb').read()
+for m in sorted(set(re.findall(rb'[\x20-\x7e]{8,}',d))):
+    if re.search(rb'(?i)copyright|qualcomm|licen|confidential|proprietary|picolibc|musl|newlib',m): print(m.decode())
+PY
+  fi
+} > "$A/06-targeted.txt" 2>&1
+
 # Artifacts may not be downloadable from where the audit is read, so print
 # the evidence to the job log as well.
 for f in "$A"/0*.txt; do echo; echo "######## $(basename "$f")"; cat "$f"; done
@@ -87,5 +125,5 @@ echo; echo "######## license texts"
 for f in "$A"/licenses/*; do
   echo; echo "======== $(basename "$f") ($(wc -c < "$f") bytes)"
   # Text only, capped per file.
-  if file "$f" 2>/dev/null | grep -qiE 'text|html'; then head -c 60000 "$f"; else echo "(binary, skipped)"; fi
+  case "$(basename "$f")" in *NOTICE*|*notice*) echo "(large notice file: see 06-targeted.txt)";; *) head -c 30000 "$f";; esac
 done
