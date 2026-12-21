@@ -25,7 +25,21 @@ data class CreateRequest(
     /** What the user typed and which tags were on, for Library "Reapply". */
     val uiPrompt: String = "",
     val uiTags: List<String> = emptyList(),
+    /** text2music | cover | repaint (Extend is a repaint past the source's end). */
+    val taskType: String = "text2music",
+    /** cover: fraction of DiT steps that follow the source (0..1). */
+    val coverStrength: Float = 1f,
+    /** repaint region in seconds; end -1 = source end, past the end = outpaint (Extend). */
+    val repaintStart: Float = 0f,
+    val repaintEnd: Float = -1f,
+    /** Source audio for cover / repaint / extend, copied into app storage. Not sent as a field. */
+    val sourcePath: String? = null,
+    /** LoRA from the adapters folder (file or PEFT folder name); blank = none. */
+    val adapter: String = "",
+    val adapterScale: Float = 1f,
 ) {
+    val usesSource: Boolean get() = sourcePath != null && taskType != "text2music"
+
     fun toAceRequest(lmModel: String, ditModel: String, lmMode: String = "generate"): JsonObject = buildJsonObject {
         put("caption", caption)
         put("lyrics", lyrics)
@@ -50,5 +64,17 @@ data class CreateRequest(
         put("lm_mode", lmMode)
         if (lmModel.isNotBlank()) put("lm_model", lmModel)
         if (ditModel.isNotBlank()) put("synth_model", ditModel)
+        if (usesSource) {
+            put("task_type", taskType)
+            if (taskType == "cover") put("audio_cover_strength", coverStrength.coerceIn(0f, 1f))
+            if (taskType == "repaint") {
+                put("repainting_start", repaintStart)
+                put("repainting_end", repaintEnd)
+            }
+        }
+        if (adapter.isNotBlank()) {
+            put("adapter", adapter)
+            put("adapter_scale", adapterScale.coerceIn(0f, 2f))
+        }
     }
 }

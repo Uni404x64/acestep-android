@@ -71,7 +71,31 @@ data class Workspace(
     /** Tag library: category -> tags, in display order. */
     val tags: Map<String, List<String>> = DEFAULT_TAGS,
     val favoriteTags: Set<String> = emptySet(),
+    /** Source audio for cover / repaint / extend: a copy in app storage. */
+    val sourcePath: String? = null,
+    val sourceName: String = "",
+    val sourceSec: Float = 0f,
+    /** cover: how closely the result follows the source (0..1). */
+    val coverStrength: Float = 0.7f,
+    /** repaint region (seconds into the source); end blank = to the end. */
+    val repaintStart: String = "0",
+    val repaintEnd: String = "",
+    /** extend: seconds of new music after the source's end. */
+    val extendSec: String = "30",
+    /** LoRA adapter name from the adapters folder; blank = none. */
+    val adapter: String = "",
+    val adapterScale: Float = 1f,
 ) {
+    /** Why this workspace can't render yet, or null when it can. */
+    fun sourceProblem(): String? = when {
+        mode == "text2music" -> null
+        sourcePath == null -> "Pick a source audio file first"
+        mode == "repaint" && (repaintEnd.trim().toFloatOrNull()?.let { it <= (repaintStart.trim().toFloatOrNull() ?: 0f) } == true) ->
+            "Repaint end has to be after the start"
+        mode == "extend" && (extendSec.trim().toFloatOrNull() ?: 0f) < 1f -> "Set how many seconds to add"
+        else -> null
+    }
+
     fun caption(): String = (activeTags + prompt.trim()).filter { it.isNotBlank() }.joinToString(", ")
 
     fun toRequest(): CreateRequest = CreateRequest(
@@ -93,6 +117,23 @@ data class Workspace(
         lmTopK = gen.lmTopK.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 1000) ?: 0,
         uiPrompt = prompt,
         uiTags = activeTags,
+        taskType = when (mode) {
+            "cover" -> "cover"
+            "repaint", "extend" -> "repaint"
+            else -> "text2music"
+        },
+        coverStrength = coverStrength,
+        repaintStart = when (mode) {
+            "extend" -> sourceSec
+            else -> repaintStart.trim().toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
+        },
+        repaintEnd = when (mode) {
+            "extend" -> sourceSec + (extendSec.trim().toFloatOrNull()?.coerceIn(1f, 240f) ?: 30f)
+            else -> repaintEnd.trim().toFloatOrNull() ?: -1f
+        },
+        sourcePath = sourcePath.takeIf { mode != "text2music" },
+        adapter = adapter,
+        adapterScale = adapterScale,
     )
 
     companion object {

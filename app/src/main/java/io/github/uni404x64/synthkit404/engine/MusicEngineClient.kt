@@ -9,9 +9,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -33,8 +36,13 @@ interface MusicEngineClient {
     suspend fun props(): JsonObject
     /** POST /lm with one AceRequest. Returns the job id. */
     suspend fun submitLm(request: JsonObject): String
-    /** POST /synth with one AceRequest. Returns the job id. */
-    suspend fun submitSynth(request: JsonObject): String
+    /**
+     * POST /synth with one AceRequest. With [source], sends multipart with the
+     * source audio (cover / repaint / extend). Returns the job id.
+     */
+    suspend fun submitSynth(request: JsonObject, source: File? = null): String
+    /** POST /understand: audio -> caption, lyrics, metadata (multipart JSON + latent result). */
+    suspend fun submitUnderstand(audio: File, request: JsonObject): String
     suspend fun jobStatus(id: String): JobStatus
     suspend fun jobResult(id: String): JobResult
     suspend fun cancel(id: String)
@@ -90,8 +98,24 @@ class AceStepNativeClient(baseUrl: String) : MusicEngineClient {
     override suspend fun submitLm(request: JsonObject): String =
         idOf(call(post("/lm", request.toString())).second)
 
-    override suspend fun submitSynth(request: JsonObject): String =
-        idOf(call(post("/synth", request.toString())).second)
+    override suspend fun submitSynth(request: JsonObject, source: File?): String =
+        if (source == null) {
+            idOf(call(post("/synth", request.toString())).second)
+        } else {
+            idOf(call(multipart("/synth", request, source)).second)
+        }
+
+    override suspend fun submitUnderstand(audio: File, request: JsonObject): String =
+        idOf(call(multipart("/understand", request, audio)).second)
+
+    /** multipart/form-data: "request" JSON field + "audio" file (WAV or MP3, ace-server decodes both). */
+    private fun multipart(path: String, request: JsonObject, audio: File): Request {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("request", request.toString())
+            .addFormDataPart("audio", audio.name, audio.asRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        return Request.Builder().url(base + path).post(body).build()
+    }
 
     override suspend fun jobStatus(id: String): JobStatus {
         val o = json.parseToJsonElement(String(call(get("/job?id=$id")).second)).jsonObject

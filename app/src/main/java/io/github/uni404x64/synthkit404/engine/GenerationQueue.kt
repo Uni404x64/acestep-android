@@ -2,6 +2,7 @@ package io.github.uni404x64.synthkit404.engine
 
 import io.github.uni404x64.synthkit404.data.CrashLog
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import io.github.uni404x64.synthkit404.data.AppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -173,9 +174,12 @@ class GenerationQueue(
             setState(id, GenState.Running("Starting engine", null, started))
             val client = engine.ensureRunning()
             val s = settings.value
-            // DiT only: /synth doesn't echo a server-picked seed, so pick it here
-            // and the real seed lands in the request and meta.json.
-            val request = if (s.skipLm && job.request.seed < 0) {
+            // DiT only: the Skip-LM switch, or a source-audio task (cover /
+            // repaint / extend), which conditions on the source, not LM codes.
+            // /synth doesn't echo a server-picked seed, so pick it here and the
+            // real seed lands in the request and meta.json.
+            val direct = s.skipLm || job.request.usesSource
+            val request = if (direct && job.request.seed < 0) {
                 job.request.copy(seed = Random.nextLong(0, Int.MAX_VALUE.toLong()))
             } else {
                 job.request
@@ -183,9 +187,12 @@ class GenerationQueue(
             val ace = request.toAceRequest(s.lmModel, s.ditModel)
 
             val stage1: JsonObject?
-            if (s.skipLm) {
+            if (direct) {
                 engine.expectedCodes = 0
-                engine.note("Skip song planner is on: no /lm, straight to the DiT")
+                engine.note(
+                    if (request.usesSource) "${request.taskType}: source audio goes straight to the DiT (no /lm)"
+                    else "Skip song planner is on: no /lm, straight to the DiT",
+                )
                 stage1 = null
             } else {
                 engine.expectedCodes = request.durationSec * 5 // 0 when duration is auto
@@ -203,7 +210,9 @@ class GenerationQueue(
             val synthReq = stage1 ?: ace
             setState(id, GenState.Running("Synthesizing", null, started))
             engine.note("POST /synth ${logJson(synthReq)}")
-            val synth = runRemote(client) { client.submitSynth(synthReq) }
+            val source = request.sourcePath?.takeIf { request.usesSource }?.let { File(it) }
+            if (source != null && !source.exists()) throw IOException("The source audio file is gone. Pick it again.")
+            val synth = runRemote(client) { client.submitSynth(synthReq, source) }
             val parts = Multipart.parse(synth.contentType, synth.body)
             val audio = parts.firstOrNull { it.contentType.startsWith("audio/") }
                 ?: throw IOException("Synth returned no audio")
@@ -267,6 +276,49 @@ class GenerationQueue(
     }
 
     /**
+     * Understand: POST /understand with an audio file. Returns the LM's read
+     * of it (caption, lyrics, bpm, key, time signature, language, duration).
+     */
+    suspend fun understand(audio: File): JsonObject = workLock.withLock {
+        EngineService.acquire(context, EngineService.Reason.RENDER)
+        try {
+            val client = engine.ensureRunning()
+            val s = settings.value
+            engine.resetProgress()
+            engine.expectedCodes = 0
+            val req = buildJsonObject {
+                if (s.lmModel.isNotBlank()) put("lm_model", s.lmModel)
+                if (s.ditModel.isNotBlank()) put("synth_model", s.ditModel)
+            }
+            engine.note("POST /understand ${audio.name} ${logJson(req)}")
+            val res = try {
+                runRemote(client) { client.submitUnderstand(audio, req) }
+            } catch (t: Throwable) {
+                engine.note("Understand failed: ${t.javaClass.simpleName}: ${t.message}"); throw t
+            }
+            val parts = Multipart.parse(res.contentType, res.body)
+            val jsonPart = parts.firstOrNull { it.contentType.contains("json") } ?: parts.firstOrNull()
+                ?: throw IOException("Understand returned nothing")
+            AceStepNativeClient.parseLmResult(jsonPart.body).firstOrNull() ?: throw IOException("Understand returned no result")
+        } finally {
+            currentRemoteId = null
+            engine.resetProgress()
+            maybeReleaseService()
+        }
+    }
+
+    private fun audioSeconds(f: File): Double? = runCatching {
+        MediaMetadataRetriever().run {
+            try {
+                setDataSource(f.absolutePath)
+                extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { it / 1000.0 }
+            } finally {
+                release()
+            }
+        }
+    }.getOrNull()
+
+    /**
      * Keep the foreground service across back-to-back queued jobs: once it
      * stops, Android won't let a background app start it again.
      */
@@ -320,9 +372,11 @@ class GenerationQueue(
         val title = req.caption.trim().ifEmpty { "Untitled" }.take(80)
         val bpm = stage1?.get("bpm")?.jsonPrimitive?.intOrNull ?: req.bpm
         val key = stage1?.get("keyscale")?.jsonPrimitive?.contentOrNull ?: req.keyScale
-        // Unset duration: ace-server renders 30 s (pipeline-synth-ops.cpp:235).
-        val secs = stage1?.get("duration")?.jsonPrimitive?.doubleOrNull
-            ?: ace["duration"]?.jsonPrimitive?.doubleOrNull ?: 30.0
+        // Source tasks take their length from the source, so read the file;
+        // otherwise unset duration renders 30 s (pipeline-synth-ops.cpp:235).
+        val secs = (if (req.usesSource) audioSeconds(audioFile) else null)
+            ?: stage1?.get("duration")?.jsonPrimitive?.doubleOrNull
+            ?: ace["duration"]?.jsonPrimitive?.doubleOrNull ?: audioSeconds(audioFile) ?: 30.0
         val meta = buildJsonObject {
             put("title", title)
             put("created_at", now)
@@ -334,6 +388,9 @@ class GenerationQueue(
             put("keyscale", key)
             put("ui_prompt", req.uiPrompt)
             put("ui_tags", JsonArray(req.uiTags.map { JsonPrimitive(it) }))
+            put("task_type", req.taskType)
+            req.sourcePath?.takeIf { req.usesSource }?.let { put("source_name", File(it).name.substringAfter('-')) }
+            if (req.adapter.isNotBlank()) put("adapter", req.adapter)
         }
         File(dir, "meta.json").writeText(meta.toString())
         return Track(dir, audioFile, title, now, secs, bpm, key, tookMs, backend.id)

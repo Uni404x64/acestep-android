@@ -30,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,11 +51,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
+import io.github.uni404x64.synthkit404.data.Sources
 import io.github.uni404x64.synthkit404.engine.GenState
 import io.github.uni404x64.synthkit404.ui.theme.LocalPalette
 import io.github.uni404x64.synthkit404.ui.theme.Mono
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -83,16 +87,51 @@ fun WorkspaceCard(
     val jobs by app.queue.jobs.collectAsStateWithLifecycle()
     val running = jobs.lastOrNull { it.state is GenState.Running }
     var formatting by remember { mutableStateOf(false) }
-    var sourceAudio by remember { mutableStateOf<Uri?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> sourceAudio = uri }
+    var understanding by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
-    fun generate() {
-        if (ws.mode != "text2music") {
-            toast("${MODES.first { it.first == ws.mode }.second} is wired up in Phase 3. Text → Music works now.")
-            return
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importing = true
+        scope.launch {
+            try {
+                val src = Sources.import(context, uri)
+                app.workspace.update {
+                    it.copy(
+                        sourcePath = src.file.absolutePath, sourceName = src.name, sourceSec = src.seconds,
+                        repaintEnd = if (it.sourcePath == null) "" else it.repaintEnd,
+                    )
+                }
+            } catch (t: Throwable) {
+                toast("Couldn't load that file: ${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                importing = false
+            }
         }
+    }
+
+    fun understand() {
+        val path = ws.sourcePath ?: return
+        if (understanding || generating) return
+        if (app.models.missingRoles().isNotEmpty()) { toast("Download the models first"); return }
+        understanding = true
+        scope.launch {
+            try {
+                val r = app.queue.understand(java.io.File(path))
+                app.workspace.update { applyFormat(it, r) }
+                toast("🔍 Caption, lyrics and metadata filled in from the source")
+            } catch (t: Throwable) {
+                toast("Understand failed: ${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                understanding = false
+            }
+        }
+    }
+
+    fun generate() {
+        ws.sourceProblem()?.let { toast(it); return }
         val missing = app.models.missingRoles()
         if (missing.isNotEmpty()) {
             toast("Models needed first: ${missing.joinToString { it.label }}")
@@ -177,7 +216,7 @@ fun WorkspaceCard(
                 }
             }
 
-            // Source audio for the Phase 3 modes (layout only for now).
+            // Source audio for Cover / Repaint / Extend (DiT only, no LM pass).
             if (ws.mode != "text2music") {
                 val hint = when (ws.mode) {
                     "repaint" -> "The track you want to edit"
@@ -188,14 +227,46 @@ fun WorkspaceCard(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .border(1.dp, p.borderActive, RoundedCornerShape(12.dp))
-                        .clickable { picker.launch(arrayOf("audio/*")) }
+                        .clickable(enabled = !importing) { picker.launch(arrayOf("audio/*")) }
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(if (sourceAudio == null) "🎵  Tap to pick an audio file" else "✓  ${sourceAudio?.lastPathSegment}",
-                        color = p.text, fontWeight = FontWeight.SemiBold)
-                    DimText(hint)
-                    DimText("Engine wiring for this mode lands in Phase 3.")
+                    val label = when {
+                        importing -> "Loading..."
+                        ws.sourcePath == null -> "🎵  Tap to pick an audio file"
+                        else -> "✓  ${ws.sourceName}" + (if (ws.sourceSec > 0f) "  (${mmss((ws.sourceSec * 1000).toLong())})" else "")
+                    }
+                    Text(label, color = p.text, fontWeight = FontWeight.SemiBold)
+                    DimText(if (ws.sourcePath == null) hint else "$hint · tap to pick another")
+                }
+                when (ws.mode) {
+                    "cover" -> {
+                        DimText("Follow the source: ${"%.2f".format(ws.coverStrength)} (higher = closer to the original)")
+                        Slider(
+                            value = ws.coverStrength,
+                            onValueChange = { v -> app.workspace.update { it.copy(coverStrength = (v * 20).roundToInt() / 20f) } },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                        )
+                    }
+                    "repaint" -> GridRow {
+                        GridField("Start (s)", ws.repaintStart, { v -> app.workspace.update { it.copy(repaintStart = v) } },
+                            Modifier.weight(1f), numeric = true, placeholder = "0")
+                        GridField("End (s)", ws.repaintEnd, { v -> app.workspace.update { it.copy(repaintEnd = v) } },
+                            Modifier.weight(1f), numeric = true, placeholder = "end")
+                    }
+                    "extend" -> GridRow {
+                        GridField("Add seconds", ws.extendSec, { v -> app.workspace.update { it.copy(extendSec = v) } },
+                            Modifier.weight(1f), numeric = true, placeholder = "30")
+                    }
+                }
+                if (ws.sourcePath != null) {
+                    GhostButton(
+                        if (understanding) "Listening..." else "🔍 Understand: fill caption + lyrics from it",
+                        onClick = { understand() },
+                        enabled = !understanding && !generating,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 
@@ -223,13 +294,40 @@ fun WorkspaceCard(
             OutlinedTextField(
                 value = ws.lyrics,
                 onValueChange = { v -> app.workspace.update { it.copy(lyrics = v) } },
-                placeholder = { Text("Lyrics. Leave empty and the LM writes them, or use [Instrumental].") },
+                placeholder = {
+                    Text(
+                        if (ws.mode == "text2music") "Lyrics. Leave empty and the LM writes them, or use [Instrumental]."
+                        else "Lyrics for the new take, used as written (no LM pass in this mode).",
+                    )
+                },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
                 colors = glassFieldColors(),
                 shape = RoundedCornerShape(12.dp),
                 textStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp),
             )
+
+            // LoRA adapter (from the adapters folder), applies to every mode.
+            val adapters = remember(ws.mode, doneCount) { app.models.adapters() }
+            if (adapters.isNotEmpty() || ws.adapter.isNotBlank()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    DimText("LoRA")
+                    Pill("None", ws.adapter.isBlank(), { app.workspace.update { it.copy(adapter = "") } })
+                    (adapters + listOfNotNull(ws.adapter.takeIf { it.isNotBlank() && it !in adapters })).forEach { a ->
+                        Pill(a.removeSuffix(".safetensors"), ws.adapter == a, { app.workspace.update { it.copy(adapter = a) } })
+                    }
+                }
+                if (ws.adapter.isNotBlank()) {
+                    DimText("LoRA weight: ${"%.2f".format(ws.adapterScale)}")
+                    Slider(
+                        value = ws.adapterScale,
+                        onValueChange = { v -> app.workspace.update { it.copy(adapterScale = (v * 20).roundToInt() / 20f) } },
+                        valueRange = 0f..2f,
+                        colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                    )
+                }
+            }
 
             // 4. Action row
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

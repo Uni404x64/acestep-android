@@ -33,6 +33,18 @@ class ModelStore(private val context: Context, private val settings: AppSettings
     val adaptersDir: File
         get() = File(context.getExternalFilesDir(null) ?: context.filesDir, "adapters").apply { mkdirs() }
 
+    /**
+     * LoRA adapters as ace-server names them (model-registry.h): *.safetensors
+     * files and PEFT folders holding adapter_model.safetensors.
+     */
+    fun adapters(): List<String> = adaptersDir.listFiles().orEmpty().mapNotNull { f ->
+        when {
+            f.isFile && f.name.endsWith(".safetensors") -> f.name
+            f.isDirectory && File(f, "adapter_model.safetensors").isFile -> f.name
+            else -> null
+        }
+    }.sorted()
+
     /** The folder in use right now. */
     fun dir(): File = settings.value.sharedModelDir?.let { File(it) } ?: appDir
 
