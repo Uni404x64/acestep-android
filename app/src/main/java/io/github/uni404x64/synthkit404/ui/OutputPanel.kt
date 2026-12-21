@@ -91,6 +91,7 @@ fun OutputPanel() {
                             if (showLog) DimText(st.diagnostics, mono = true)
                         }
                         GenState.Cancelled -> DimText("Cancelled")
+                        is GenState.Draft -> DimText("📝 Stage 1 draft ready after ${st.tookMs / 1000}s. Edit & Synthesize it on the main screen.")
                     }
                 }
             }

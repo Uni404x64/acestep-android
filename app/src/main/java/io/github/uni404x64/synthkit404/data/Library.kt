@@ -31,6 +31,36 @@ data class LibraryItem(
     val stage1: JsonObject?,
 ) {
     val lyrics: String get() = stage1?.str("lyrics") ?: request.str("lyrics") ?: ""
+    val taskType: String get() = request.str("task_type") ?: "text2music"
+
+    /** One-tap Re-render: Stage 2 again from the saved Stage 1 (or the DiT-only request), with a new seed. */
+    val canRerender: Boolean get() = taskType == "text2music" && (stage1 != null || request.isNotEmpty())
+
+    fun rerenderJob(): Pair<io.github.uni404x64.synthkit404.engine.CreateRequest, JsonObject> {
+        val base = stage1 ?: request
+        val preset = JsonObject(base + ("seed" to kotlinx.serialization.json.JsonPrimitive(-1)))
+        return io.github.uni404x64.synthkit404.engine.CreateRequest(
+            caption = caption,
+            lyrics = lyrics,
+            durationSec = base["duration"]?.jsonPrimitive?.doubleOrNull?.toInt() ?: 0,
+            bpm = base["bpm"]?.jsonPrimitive?.intOrNull ?: 0,
+            keyScale = base.str("keyscale").orEmpty(),
+            format = request.str("output_format") ?: "mp3",
+            uiPrompt = uiPrompt,
+            uiTags = uiTags,
+            adapter = request.str("adapter").orEmpty(),
+        ) to preset
+    }
+
+    /** Request + Stage 1 + render facts in one JSON file, for Share recipe. */
+    fun recipe(): JsonObject = kotlinx.serialization.json.buildJsonObject {
+        put("app", kotlinx.serialization.json.JsonPrimitive("SynthKit 404"))
+        put("title", kotlinx.serialization.json.JsonPrimitive(track.title))
+        put("seed", kotlinx.serialization.json.JsonPrimitive(seed))
+        put("backend", kotlinx.serialization.json.JsonPrimitive(track.backend))
+        put("request", request)
+        stage1?.let { put("stage1", it) }
+    }
     val caption: String get() = request.str("caption") ?: track.title
 
     /** Workspace fields to load back for "Reapply Settings". */
@@ -74,7 +104,7 @@ class LibraryStore(private val dir: () -> File) {
 
     suspend fun refresh() = withContext(Dispatchers.IO) {
         _items.value = dir().listFiles().orEmpty()
-            .filter { it.isDirectory }
+            .filter { it.isDirectory && !it.name.startsWith(".") }
             .mapNotNull { runCatching { read(it) }.getOrNull() }
             .sortedByDescending { it.track.createdAt }
     }
@@ -83,6 +113,24 @@ class LibraryStore(private val dir: () -> File) {
         item.track.dir.deleteRecursively()
         _items.value = _items.value.filterNot { it.id == item.id }
     }
+
+    private fun trashDir() = File(dir(), ".trash").apply { mkdirs() }
+
+    /** Swipe-to-delete: moved aside so Undo can bring it back; [purgeTrash] makes it final. */
+    suspend fun softDelete(item: LibraryItem) = withContext(Dispatchers.IO) {
+        val dest = File(trashDir(), item.id)
+        dest.deleteRecursively()
+        if (!item.track.dir.renameTo(dest)) item.track.dir.deleteRecursively()
+        _items.value = _items.value.filterNot { it.id == item.id }
+    }
+
+    suspend fun undoDelete(id: String) = withContext(Dispatchers.IO) {
+        val src = File(trashDir(), id)
+        if (src.isDirectory) src.renameTo(File(dir(), id))
+        refresh()
+    }
+
+    suspend fun purgeTrash() = withContext(Dispatchers.IO) { trashDir().deleteRecursively() }
 
     private fun read(d: File): LibraryItem? {
         val audio = d.listFiles().orEmpty().firstOrNull { it.name.startsWith("track.") } ?: return null

@@ -20,8 +20,8 @@ data class PlayerUi(
 )
 
 /**
- * Basic in-app playback (Phase 2). Phase 3 adds the media session with a
- * background notification and the waveform scrubber.
+ * In-app playback. The waveform scrubber reads [Peaks]; a background media
+ * session notification is still to come.
  * All ExoPlayer calls happen on the main thread.
  */
 class TrackPlayer(private val context: Context) {
@@ -76,4 +76,11 @@ class TrackPlayer(private val context: Context) {
     }
 
     fun seekTo(ms: Long) = main.post { player?.seekTo(ms); main.post(ticker) }
+
+    /** Stop and forget the current track (e.g. it was just deleted). */
+    fun stop() = main.post {
+        player?.run { stop(); clearMediaItems() }
+        main.removeCallbacks(ticker)
+        _ui.value = PlayerUi()
+    }
 }

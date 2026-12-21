@@ -14,7 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,6 +44,7 @@ import io.github.uni404x64.synthkit404.data.LibraryItem
 import io.github.uni404x64.synthkit404.engine.GenState
 import io.github.uni404x64.synthkit404.ui.theme.LocalPalette
 import io.github.uni404x64.synthkit404.ui.theme.Mono
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -65,7 +72,8 @@ fun HistoryPanel(onReapplied: () -> Unit) {
     }
 }
 
-/** Every saved render, newest first. Played tracks dim; stars never expand a card. */
+/** Every saved render, newest first. Played tracks dim; stars never expand a card. Swipe a card to delete. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryPanel(onReapplied: () -> Unit) {
     val app = SynthKitApp.instance
@@ -75,12 +83,24 @@ fun LibraryPanel(onReapplied: () -> Unit) {
     val jobs by app.queue.jobs.collectAsStateWithLifecycle()
     val doneCount = jobs.count { it.state is GenState.Done }
     var expanded by remember { mutableStateOf<String?>(null) }
-    var confirmDelete by remember { mutableStateOf<LibraryItem?>(null) }
+    var undo by remember { mutableStateOf<LibraryItem?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     LaunchedEffect(doneCount) { app.library.refresh() }
+    // Undo window: after it closes (or on the next delete), the trash is emptied for good.
+    LaunchedEffect(undo) {
+        if (undo != null) { delay(6000); undo = null } else app.library.purgeTrash()
+    }
 
-    if (items.isEmpty()) {
+    fun delete(item: LibraryItem) {
+        scope.launch {
+            app.library.softDelete(item)
+            if (app.player.ui.value.track?.audio == item.track.audio) app.player.stop()
+        }
+        undo = item
+    }
+
+    if (items.isEmpty() && undo == null) {
         Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("No songs yet.", color = p.text2, fontSize = 16.sp)
             DimText("Generate something!")
@@ -88,8 +108,9 @@ fun LibraryPanel(onReapplied: () -> Unit) {
         return
     }
 
+    Column(Modifier.fillMaxSize()) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.weight(1f).fillMaxWidth(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -97,6 +118,22 @@ fun LibraryPanel(onReapplied: () -> Unit) {
             val fav = item.id in ui.favoriteTracks
             val listened = item.id in ui.listenedTracks
             val open = expanded == item.id
+            val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+                if (v != SwipeToDismissBoxValue.Settled) delete(item)
+                v != SwipeToDismissBoxValue.Settled
+            })
+            SwipeToDismissBox(
+                state = swipe,
+                enableDismissFromStartToEnd = true,
+                enableDismissFromEndToStart = true,
+                backgroundContent = {
+                    Box(
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).background(p.red.copy(alpha = 0.25f))
+                            .padding(horizontal = 20.dp),
+                        contentAlignment = if (swipe.dismissDirection == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
+                    ) { Text("🗑 Delete", color = p.red, fontWeight = FontWeight.SemiBold) }
+                },
+            ) {
             GlassCard(Modifier.fillMaxWidth().alpha(if (listened && !open) 0.55f else 1f), padding = 12.dp) {
                 Row(
                     Modifier.fillMaxWidth().clickable { expanded = if (open) null else item.id },
@@ -143,32 +180,37 @@ fun LibraryPanel(onReapplied: () -> Unit) {
                             onReapplied()
                         }, modifier = Modifier.weight(1f))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GhostButton("Share", onClick = { shareTrack(context, item.track) }, modifier = Modifier.weight(1f))
-                        GhostButton("🗑 Delete", onClick = { confirmDelete = item }, color = p.red, modifier = Modifier.weight(1f))
+                    if (item.canRerender) {
+                        GhostButton("🔁 Re-render (new seed, no LM pass)", onClick = {
+                            val (req, preset) = item.rerenderJob()
+                            app.queue.submit(req, preset = preset)
+                            Toast.makeText(context, "Re-render queued", Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.fillMaxWidth())
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GhostButton("Share audio", onClick = { shareTrack(context, item.track) }, modifier = Modifier.weight(1f))
+                        GhostButton("Share recipe", onClick = { shareRecipe(context, item) }, modifier = Modifier.weight(1f))
+                    }
+                    GhostButton("🗑 Delete", onClick = { delete(item) }, color = p.red, modifier = Modifier.fillMaxWidth())
                 }
+            }
             }
         }
     }
-
-    confirmDelete?.let { item ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("Delete this track?") },
-            text = { Text("\"${item.track.title.take(60)}\" and its saved settings will be removed from this phone.") },
-            confirmButton = {
+    undo?.let { item ->
+        GlassCard(Modifier.fillMaxWidth().padding(12.dp), padding = 12.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Deleted \"${item.track.title.take(40)}\"", color = p.text, modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = {
-                    scope.launch { app.library.delete(item) }
-                    app.ui.update {
-                        it.copy(favoriteTracks = it.favoriteTracks - item.id, listenedTracks = it.listenedTracks - item.id)
-                    }
-                    confirmDelete = null
-                }) { Text("Delete", color = p.red) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
-        )
+                    undo = null
+                    scope.launch { app.library.undoDelete(item.id) }
+                }) { Text("Undo", color = p.accent, fontWeight = FontWeight.SemiBold) }
+            }
+        }
     }
+    }
+
 }
 
 private fun stamp(ms: Long): String = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(ms))

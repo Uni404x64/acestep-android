@@ -89,6 +89,8 @@ fun WorkspaceCard(
     var formatting by remember { mutableStateOf(false) }
     var understanding by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
+    var editingDraft by remember { mutableStateOf<Long?>(null) }
+    val draftJob = jobs.lastOrNull { it.state is GenState.Draft }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -344,6 +346,12 @@ fun WorkspaceCard(
                     GradientButton(label, onClick = { generate() }, modifier = Modifier.weight(1f))
                 }
             }
+            if (ws.mode == "text2music" && !settingsState.skipLm) {
+                Pill(
+                    "⏸ Pause after the Stage 1 draft", ws.pauseAfterDraft,
+                    { app.workspace.update { it.copy(pauseAfterDraft = !it.pauseAfterDraft) } },
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("🍺 BYOB", onClick = { openOverlay(Overlay.BYOB) }, modifier = Modifier.weight(1f))
                 GhostButton(
@@ -359,6 +367,18 @@ fun WorkspaceCard(
         if (running != null) {
             Spacer(Modifier.height(10.dp))
             TimerCard(running.state as GenState.Running)
+        }
+        // Two-stage: the LM's draft waits here for Edit & Synthesize.
+        if (draftJob != null) {
+            Spacer(Modifier.height(10.dp))
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("📝 Stage 1 draft ready", color = p.text, fontWeight = FontWeight.SemiBold)
+                DimText(draftJob.request.caption.take(120))
+                GradientButton("Edit & Synthesize", onClick = { editingDraft = draftJob.id }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        editingDraft?.let { id ->
+            jobs.firstOrNull { it.id == id && it.state is GenState.Draft }?.let { j -> DraftEditor(j) { editingDraft = null } }
         }
         Spacer(Modifier.height(12.dp))
     }

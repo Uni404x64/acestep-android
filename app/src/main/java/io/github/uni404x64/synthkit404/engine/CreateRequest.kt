@@ -37,6 +37,8 @@ data class CreateRequest(
     /** LoRA from the adapters folder (file or PEFT folder name); blank = none. */
     val adapter: String = "",
     val adapterScale: Float = 1f,
+    /** Two-stage: stop after the LM and wait for the Stage 1 draft to be edited. */
+    val pauseAfterDraft: Boolean = false,
 ) {
     val usesSource: Boolean get() = sourcePath != null && taskType != "text2music"
 

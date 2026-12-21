@@ -25,6 +25,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -50,10 +51,22 @@ sealed interface GenState {
     data class Running(val stage: String, val fraction: Float?, val startedAt: Long) : GenState
     data class Done(val track: Track, val tookMs: Long) : GenState
     data class Failed(val message: String, val diagnostics: String, val engineCrashed: Boolean) : GenState
+    /** Two-stage mode: the LM's Stage 1 draft, waiting for Edit & Synthesize. */
+    data class Draft(val stage1: JsonObject, val tookMs: Long) : GenState
     data object Cancelled : GenState
 }
 
-data class GenJob(val id: Long, val request: CreateRequest, val state: GenState, val backend: Backend)
+/**
+ * [preset]: a ready /synth request (a Library re-render or an edited Stage 1
+ * draft). The LM is skipped and this goes straight to the DiT.
+ */
+data class GenJob(
+    val id: Long,
+    val request: CreateRequest,
+    val state: GenState,
+    val backend: Backend,
+    val preset: JsonObject? = null,
+)
 
 /**
  * Single-worker, sequential render queue: never two renders at once.
@@ -89,12 +102,24 @@ class GenerationQueue(
         }
     }
 
-    fun submit(request: CreateRequest, backendOverride: Backend? = null): Long {
+    fun submit(request: CreateRequest, backendOverride: Backend? = null, preset: JsonObject? = null): Long {
         val id = ids.incrementAndGet()
         val backend = backendOverride ?: settings.value.backend
-        _jobs.update { it + GenJob(id, request, GenState.Queued, backend) }
+        _jobs.update { it + GenJob(id, request, GenState.Queued, backend, preset) }
         channel.trySend(id)
         return id
+    }
+
+    /** Edit & Synthesize on a Stage 1 draft: the same job goes back in the queue with the edited JSON. */
+    fun synthesizeDraft(id: Long, edited: JsonObject) {
+        _jobs.update { list ->
+            list.map { if (it.id == id && it.state is GenState.Draft) it.copy(state = GenState.Queued, preset = edited) else it }
+        }
+        channel.trySend(id)
+    }
+
+    fun discardDraft(id: Long) {
+        if (_jobs.value.firstOrNull { it.id == id }?.state is GenState.Draft) setState(id, GenState.Cancelled)
     }
 
     /** Retry a failed job, optionally on CPU (after a GPU driver crash or OOM). */
@@ -106,7 +131,7 @@ class GenerationQueue(
 
     fun retry(job: GenJob, onCpu: Boolean) {
         if (onCpu) settings.update { it.copy(backend = Backend.CPU) }
-        submit(job.request, if (onCpu) Backend.CPU else null)
+        submit(job.request, if (onCpu) Backend.CPU else null, job.preset)
     }
 
     /**
@@ -140,7 +165,7 @@ class GenerationQueue(
     }
 
     fun clearFinished() = _jobs.update { list ->
-        list.filter { it.state is GenState.Queued || it.state is GenState.Running }
+        list.filter { it.state is GenState.Queued || it.state is GenState.Running || it.state is GenState.Draft }
     }
 
     private fun setState(id: Long, st: GenState) =
@@ -178,16 +203,36 @@ class GenerationQueue(
             // repaint / extend), which conditions on the source, not LM codes.
             // /synth doesn't echo a server-picked seed, so pick it here and the
             // real seed lands in the request and meta.json.
-            val direct = s.skipLm || job.request.usesSource
-            val request = if (direct && job.request.seed < 0) {
-                job.request.copy(seed = Random.nextLong(0, Int.MAX_VALUE.toLong()))
-            } else {
-                job.request
+            val preset = job.preset
+            val direct = preset != null || s.skipLm || job.request.usesSource
+            val presetSeed = preset?.get("seed")?.jsonPrimitive?.longOrNull
+            val request = when {
+                preset != null -> job.request.copy(
+                    seed = presetSeed?.takeIf { it >= 0 } ?: Random.nextLong(0, Int.MAX_VALUE.toLong()),
+                    pauseAfterDraft = false,
+                )
+                direct && job.request.seed < 0 -> job.request.copy(seed = Random.nextLong(0, Int.MAX_VALUE.toLong()))
+                else -> job.request
             }
-            val ace = request.toAceRequest(s.lmModel, s.ditModel)
+            val ace = if (preset != null) {
+                // Keep the draft or saved Stage 1 as-is; only the seed and
+                // the models picked right now are set.
+                JsonObject(
+                    preset + buildJsonObject {
+                        put("seed", request.seed)
+                        if (s.ditModel.isNotBlank()) put("synth_model", s.ditModel)
+                    },
+                )
+            } else {
+                request.toAceRequest(s.lmModel, s.ditModel)
+            }
 
             val stage1: JsonObject?
-            if (direct) {
+            if (preset != null) {
+                engine.expectedCodes = 0
+                engine.note("Synthesizing a saved Stage 1 (no /lm)")
+                stage1 = ace
+            } else if (direct) {
                 engine.expectedCodes = 0
                 engine.note(
                     if (request.usesSource) "${request.taskType}: source audio goes straight to the DiT (no /lm)"
@@ -203,11 +248,16 @@ class GenerationQueue(
                 stage1 = AceStepNativeClient.parseLmResult(lmBytes).firstOrNull()
                     ?: throw IOException("LM returned no result")
                 checkCancel()
+                if (request.pauseAfterDraft) {
+                    engine.note("Two-stage: Stage 1 draft is ready to edit")
+                    setState(id, GenState.Draft(stage1, System.currentTimeMillis() - started))
+                    return
+                }
             }
 
             // Stage 2: DiT + VAE render the audio from the enriched request
             // (or straight from the user's request when the LM is skipped).
-            val synthReq = stage1 ?: ace
+            val synthReq = if (preset != null) ace else stage1 ?: ace
             setState(id, GenState.Running("Synthesizing", null, started))
             engine.note("POST /synth ${logJson(synthReq)}")
             val source = request.sourcePath?.takeIf { request.usesSource }?.let { File(it) }

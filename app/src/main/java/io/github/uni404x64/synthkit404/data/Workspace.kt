@@ -85,6 +85,8 @@ data class Workspace(
     /** LoRA adapter name from the adapters folder; blank = none. */
     val adapter: String = "",
     val adapterScale: Float = 1f,
+    /** Two-stage: pause after the LM so the Stage 1 draft can be edited before the DiT runs. */
+    val pauseAfterDraft: Boolean = false,
 ) {
     /** Why this workspace can't render yet, or null when it can. */
     fun sourceProblem(): String? = when {
@@ -134,6 +136,7 @@ data class Workspace(
         sourcePath = sourcePath.takeIf { mode != "text2music" },
         adapter = adapter,
         adapterScale = adapterScale,
+        pauseAfterDraft = pauseAfterDraft && mode == "text2music",
     )
 
     companion object {
