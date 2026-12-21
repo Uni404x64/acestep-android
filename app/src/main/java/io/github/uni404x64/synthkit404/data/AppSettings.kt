@@ -23,6 +23,12 @@ data class EngineSettings(
     val ditModel: String = "",
     val hexagonPowerMode: String = EngineDefaults.HEXAGON_POWER_MODE,
     val hexagonHostBuf: Boolean = EngineDefaults.HEXAGON_HOSTBUF,
+    /** int8 (upstream default) | fp16 | fp32: NPU matmul / attention / activation precision. */
+    val hexagonPrecision: String = EngineDefaults.HEXAGON_PRECISION,
+    /** GGML_HEXAGON_OPFILTER regex: ops matching it stay on the CPU. Blank = none. */
+    val hexagonOpFilter: String = "",
+    /** Run the audio decoder (VAE) on the CPU when a GPU/NPU backend is picked. */
+    val vaeOnCpu: Boolean = EngineDefaults.VAE_ON_CPU,
 )
 
 class AppSettings(context: Context) {
@@ -55,6 +61,10 @@ class AppSettings(context: Context) {
             hexagonPowerMode = prefs.getString("hex_power", null)
                 ?.takeIf { it in EngineDefaults.HEXAGON_POWER_MODES } ?: d.hexagonPowerMode,
             hexagonHostBuf = prefs.getBoolean("hex_hostbuf", d.hexagonHostBuf),
+            hexagonPrecision = prefs.getString("hex_precision", null)
+                ?.takeIf { it in EngineDefaults.HEXAGON_PRECISIONS } ?: d.hexagonPrecision,
+            hexagonOpFilter = prefs.getString("hex_opfilter", "") ?: "",
+            vaeOnCpu = prefs.getBoolean("vae_on_cpu", d.vaeOnCpu),
         )
     }
 
@@ -72,6 +82,9 @@ class AppSettings(context: Context) {
             .putString("dit_model", s.ditModel)
             .putString("hex_power", s.hexagonPowerMode)
             .putBoolean("hex_hostbuf", s.hexagonHostBuf)
+            .putString("hex_precision", s.hexagonPrecision)
+            .putString("hex_opfilter", s.hexagonOpFilter)
+            .putBoolean("vae_on_cpu", s.vaeOnCpu)
             .apply()
     }
 }

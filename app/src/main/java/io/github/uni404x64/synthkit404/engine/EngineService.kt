@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import io.github.uni404x64.synthkit404.data.CrashLog
 import io.github.uni404x64.synthkit404.MainActivity
 import io.github.uni404x64.synthkit404.R
@@ -55,7 +54,12 @@ class EngineService : Service() {
             }
         }
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(this), type)
+            // Call the platform method directly (API 29+, = our minSdk).
+            // androidx.core's ServiceCompat masks the type with the set of types
+            // it knew about at release; core 1.15's API 34 mask lacks
+            // MEDIA_PROCESSING (0x2000, API 35), so it passed "none" and
+            // Android 15/16 rejected it with InvalidForegroundServiceTypeException.
+            startForeground(NOTIFICATION_ID, buildNotification(this), type)
         } catch (t: Throwable) {
             // Android refused the foreground service. The work still runs while
             // the app is open; log it instead of taking the app down.

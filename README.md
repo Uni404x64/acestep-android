@@ -49,7 +49,21 @@ cp native/out/*.so app/src/main/jniLibs/arm64-v8a/
 gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
 ```
 
-## License
+## License & Third-Party Notices
 
-MIT. acestep.cpp and the default models are MIT as well. Keep it that way:
-only MIT-compatible code gets bundled.
+- **Source code:** MIT ([`LICENSE`](LICENSE)). That covers the code written
+  for this project only.
+- **Release APKs** also bundle compiled third-party components: acestep.cpp,
+  ggml, cpp-httplib, yyjson, minimp3, LLVM libc++, AndroidX/Compose/Media3,
+  OkHttp, Kotlin libraries, and (in builds that include the NPU backend) the
+  Qualcomm Hexagon acceleration modules `libggml-hexagon.so` /
+  `libggml-htp-v*.so`, which are compiled in CI with Qualcomm's Hexagon SDK
+  toolchain and are **not** covered by this project's MIT license. Nothing
+  from the Hexagon SDK itself is in this repository.
+  Full list, licenses and required notices:
+  [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (also inside the app:
+  📱 Phone Settings → Setup → Licenses & Third-Party Notices).
+- **Model weights** are not in the APK. The app downloads them when you ask,
+  from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF),
+  under their own licenses: ACE-Step 1.5 (MIT) and Qwen3-Embedding-0.6B
+  (Apache 2.0).

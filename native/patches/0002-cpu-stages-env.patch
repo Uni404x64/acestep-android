@@ -1,0 +1,62 @@
+diff --git a/src/backend.h b/src/backend.h
+index 1151a09..31947d6 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -10,6 +10,8 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <set>
++#include <string>
+ #include <thread>
+ 
+ struct BackendPair {
+@@ -133,9 +135,37 @@ static bool backend_set_device(const char * name) {
+ // one (CUDA, Metal, Vulkan...), keep CPU as fallback.
+ // label: log prefix, e.g. "DiT", "VAE", "LM"
+ // Subsequent calls reuse the same backend (single VMM pool).
++// ACE_CPU_STAGES: comma-separated backend_init labels (e.g. "VAE,VAE-Enc")
++// that get a private CPU-only backend instead of the shared accelerator.
++// Lets a host app keep a precision-sensitive stage off a GPU/NPU whose
++// kernels mangle it, while the heavy stages stay accelerated. Stages pass
++// data between them as host floats, so mixing devices is safe.
++static std::set<ggml_backend_t> g_private_cpu_backends;
++
++static bool backend_label_forced_cpu(const char * label) {
++    const char * env = getenv("ACE_CPU_STAGES");
++    if (!env || !*env || !label) {
++        return false;
++    }
++    std::string list = std::string(",") + env + ",";
++    std::string key  = std::string(",") + label + ",";
++    return list.find(key) != std::string::npos;
++}
++
+ static BackendPair backend_init(const char * label) {
+     backend_load();
+ 
++    if (backend_label_forced_cpu(label)) {
++        ggml_backend_t cpu = cpu_backend_new(backend_cpu_n_threads());
++        if (!cpu) {
++            fprintf(stderr, "[Load] FATAL: failed to init CPU backend\n");
++            exit(1);
++        }
++        g_private_cpu_backends.insert(cpu);
++        fprintf(stderr, "[Load] %s backend: CPU (ACE_CPU_STAGES, CPU threads: %d)\n", label, backend_cpu_n_threads());
++        return BackendPair{ cpu, cpu, false };
++    }
++
+     if (g_backend_refs > 0) {
+         g_backend_refs++;
+         fprintf(stderr, "[Load] %s backend: %s (shared)\n", label, ggml_backend_name(g_backend_cache.backend));
+@@ -171,6 +201,10 @@ static BackendPair backend_init(const char * label) {
+ 
+ // Release a backend reference. Frees GPU + CPU backends when refcount hits 0.
+ static void backend_release(ggml_backend_t backend, ggml_backend_t cpu_backend) {
++    if (backend && g_private_cpu_backends.erase(backend)) {
++        ggml_backend_free(backend);
++        return;
++    }
+     if (g_backend_refs <= 0) {
+         return;
+     }

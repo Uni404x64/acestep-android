@@ -32,6 +32,18 @@ object EngineDefaults {
 
     /** GGML_HEXAGON_HOSTBUF: shared FastRPC host buffers; 0 for older drivers that hit IOVA limits. */
     const val HEXAGON_HOSTBUF = true
+
+    /**
+     * NPU precision. ggml-hexagon's own default is W8A8 integer HMX for
+     * matmul and attention plus F32->F16 lowering of activations, which is
+     * tuned for LLMs. Music diffusion is far more precision-sensitive, so
+     * the app defaults to FP16 HMX.
+     */
+    const val HEXAGON_PRECISION = "fp16"
+    val HEXAGON_PRECISIONS = listOf("int8", "fp16", "fp32")
+
+    /** The VAE (snake activations, big F32 convs) is the most precision-sensitive stage and cheap on CPU. */
+    const val VAE_ON_CPU = true
 }
 
 /**
@@ -39,6 +51,29 @@ object EngineDefaults {
  * engine (Phase 2 EngineService) and the one-shot backend probes.
  */
 object EngineEnv {
+
+    /**
+     * Env for the chosen accelerator: NPU precision knobs (ggml-hexagon's
+     * GGML_HEXAGON_MM_SELECT / FA_SELECT / OPLOWER / OPFILTER) and which
+     * acestep stages stay on the CPU (ACE_CPU_STAGES, native patch 0002).
+     */
+    fun acceleratorEnv(s: io.github.uni404x64.synthkit404.data.EngineSettings): Map<String, String> {
+        val env = LinkedHashMap<String, String>()
+        if (s.backend != Backend.CPU && s.vaeOnCpu) env["ACE_CPU_STAGES"] = "VAE,VAE-Enc"
+        if (s.backend == Backend.HEXAGON) {
+            // 3 = INT8 W8A8 HMX, 2 = FP16 HMX (both fall back HVX -> CPU per op).
+            val (mm, fa, lower) = when (s.hexagonPrecision) {
+                "int8" -> Triple("3", "3", "1")
+                "fp32" -> Triple("2", "2", "0")
+                else -> Triple("2", "2", "1")
+            }
+            env["GGML_HEXAGON_MM_SELECT"] = mm
+            env["GGML_HEXAGON_FA_SELECT"] = fa
+            env["GGML_HEXAGON_OPLOWER"] = lower
+            if (s.hexagonOpFilter.isNotBlank()) env["GGML_HEXAGON_OPFILTER"] = s.hexagonOpFilter.trim()
+        }
+        return env
+    }
 
     fun nativeDir(context: Context) = File(context.applicationInfo.nativeLibraryDir)
 

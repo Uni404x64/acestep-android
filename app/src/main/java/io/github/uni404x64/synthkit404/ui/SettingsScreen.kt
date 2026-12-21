@@ -95,6 +95,17 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (s.backend != Backend.CPU) {
+                    ToggleRow("Run the audio decoder (VAE) on CPU", s.vaeOnCpu) { v ->
+                        app.settings.update { it.copy(vaeOnCpu = v) }
+                    }
+                    Text(
+                        "Keeps the most precision-sensitive stage on the CPU (adds a few seconds). " +
+                            "Turn off only to test whether this GPU/NPU decodes audio cleanly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 KeyValue("Engine", engineText(engine))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { scope.launch { app.engine.kill() } }) { Text("Stop engine") }
@@ -124,6 +135,31 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                             }
                         }
                     }
+                    Text("NPU precision", style = MaterialTheme.typography.bodyMedium)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        EngineDefaults.HEXAGON_PRECISIONS.forEachIndexed { i, m ->
+                            SegmentedButton(
+                                selected = s.hexagonPrecision == m,
+                                onClick = { app.settings.update { it.copy(hexagonPrecision = m) } },
+                                shape = SegmentedButtonDefaults.itemShape(i, EngineDefaults.HEXAGON_PRECISIONS.size),
+                            ) { Text(when (m) { "int8" -> "INT8"; "fp16" -> "FP16"; else -> "FP32 act." }) }
+                        }
+                    }
+                    Text(
+                        "INT8 is ggml's LLM default (fastest, can turn music into noise). FP16 is the app default. " +
+                            "FP32 act. also keeps activations in FP32: slowest, cleanest.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    var filter by remember(s.hexagonOpFilter) { mutableStateOf(s.hexagonOpFilter) }
+                    OutlinedTextField(
+                        value = filter,
+                        onValueChange = { v -> filter = v; app.settings.update { it.copy(hexagonOpFilter = v.take(200)) } },
+                        label = { Text("Ops kept on CPU (regex, advanced)") },
+                        placeholder = { Text("e.g. FLASH_ATTN_EXT|IM2COL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     ToggleRow("Shared host buffers (GGML_HEXAGON_HOSTBUF)", s.hexagonHostBuf) { v ->
                         app.settings.update { it.copy(hexagonHostBuf = v) }
                     }

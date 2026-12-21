@@ -90,7 +90,9 @@ class EngineController(
         a != null && a.backend == b.backend && a.threads == b.threads && a.vaeChunk == b.vaeChunk &&
             a.vaeOverlap == b.vaeOverlap && a.noFlashAttention == b.noFlashAttention &&
             a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir &&
-            a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf
+            a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf &&
+            a.hexagonPrecision == b.hexagonPrecision && a.hexagonOpFilter == b.hexagonOpFilter &&
+            a.vaeOnCpu == b.vaeOnCpu
 
     private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
         _state.value = EngineState.Starting
@@ -126,6 +128,9 @@ class EngineController(
                 hexagonPowerMode = s.hexagonPowerMode, hexagonHostBuf = s.hexagonHostBuf,
             ),
         )
+        val accel = EngineEnv.acceleratorEnv(s)
+        pb.environment().putAll(accel)
+        if (accel.isNotEmpty()) appendLog("[app] accelerator env: " + accel.entries.joinToString(" ") { "${it.key}=${it.value}" })
         val proc = try { pb.start() } catch (t: Throwable) { fail("Could not launch ace-server: ${t.message}") }
         process = proc
         expectedExit = false

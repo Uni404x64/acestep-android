@@ -17,3 +17,13 @@ Two env vars read in `src/backend.h`, both no-ops when unset:
   enabled, so a GPU/NPU driver that is switched off is never dlopen'd.
 
 Both are candidates to upstream as proper CLI flags.
+
+## 0002-cpu-stages-env.patch
+
+`ACE_CPU_STAGES=<labels>` (comma-separated `backend_init` labels such as
+`VAE,VAE-Enc`): those stages get a private CPU backend instead of the shared
+GPU/NPU one, and it is freed on release. Stages hand each other host float
+buffers, so mixing devices is safe. The app sets `VAE,VAE-Enc` when a GPU or
+NPU backend is picked (Phone Settings → Engine → "Run the audio decoder (VAE)
+on CPU"), because the VAE is the most precision-sensitive stage and cheap on
+CPU. No-op when unset.
