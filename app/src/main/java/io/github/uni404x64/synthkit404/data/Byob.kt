@@ -2,6 +2,7 @@ package io.github.uni404x64.synthkit404.data
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,134 +13,426 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 /**
- * BYOB (Bring Your Own Bot): a copyable prompt that teaches any chatbot the
- * parameters this app really sends to ace-server, and a forgiving parser for
- * the JSON it returns. Every documented field maps to an AceRequest field in
- * native/acestep.cpp/src/request.h; nothing else is offered.
+ * BYOB (Bring Your Own Bot): a copyable system prompt that teaches any
+ * chatbot how ACE-Step 1.5 reads its input, and a forgiving extractor and
+ * applier for the JSON it sends back.
+ *
+ * Field formats were checked against native/acestep.cpp (metadata-fsm.h,
+ * request.cpp), which is what ace-server feeds the 5Hz LM:
+ * - timesignature is the beats-per-bar numerator only: "2" "3" "4" "6".
+ * - keyscale is "<Note><accidental> <major|minor>", note upper case, mode
+ *   lower case, e.g. "C# minor", "Bb major".
+ * - vocal_language is a lower-case ISO code; "" and "unknown" both mean auto.
+ * - bpm 30..300 and duration 10..600 are the LM's value ranges.
+ * The chatbot is shown the friendlier "4/4" form; the applier converts it.
  */
 object Byob {
 
-    private val REFERENCE = """
-You are configuring an AI music generator called ACE-Step 1.5 (running on a phone). The user will describe the music they want. Reply with ONLY one JSON code block that sets the parameters below. No explanation before or after it.
+    const val AI_SUGGESTED = "AI Suggested"
+    const val AI_SUGGESTED_CAP = 25
 
-PARAMETERS (all optional except prompt):
-- prompt (string): the music description. Genre, style, instruments, vocals, mood, production, era. This is the main creative input, so be rich and specific.
-- tags (array of strings, or one comma-separated string): short descriptors such as genre, instruments, mood, vocal type. They are added to the front of the prompt.
-- lyrics (string): song lyrics with section markers on their own lines: [Verse], [Chorus], [Bridge], [Outro]. Use \n for line breaks. Use "[Instrumental]" for no vocals, or "" to let the model write lyrics.
-- duration (number, 10-240): length in seconds. Use null to let the model choose.
-- bpm (number, 40-240): tempo. Use null to let the model choose.
-- key_scale (string): musical key, for example "A minor", "F# major". Use "" to let the model choose.
-- time_signature (string): beats per bar: "2", "3", "4" or "6".
-- vocal_language (string): language code of the vocals, for example "en", "es", "fr", "de", "ja", "zh", "ko", "pt", "ru".
-- seed (number): -1 for random, or a fixed number to reproduce a result.
-- inference_steps (number, 1-200): diffusion steps. Turbo models are tuned for 8.
-- guidance_scale (number): diffusion guidance. Leave it out to use the model's own default.
-- lm_cfg_scale (number, usually 1.5-3): how strictly the composer follows the prompt. Default 2.0.
-- lm_temperature (number, 0.5-1.2): composer creativity. Default 0.85.
-- lm_top_p (number, 0.7-1.0): composer sampling cutoff. Default 0.9.
-- audio_format (string): "mp3" or "wav".
+    // Verbatim from Uni's spec. Raw string so `\n` stays literal for the bot.
+    private val SYSTEM_PROMPT = """
+You are a music production translator configuring ACE-Step 1.5 (a 5Hz-LM + DiT music model).
+The user will describe a track, vibe, lyric idea, or edit. Respond with ONLY a single ```json``` code block and zero commentary outside it.
 
-RULES:
-1. Output ONLY a JSON code block. Nothing else.
-2. Always include prompt, tags, lyrics and duration.
-3. Leave out any other field you have no good reason to set.
-4. The prompt is where the magic happens: make it vivid and specific.
+HOW ACE-STEP 1.5 ACTUALLY READS YOUR OUTPUT:
+- `tags` is prepended directly onto `prompt` (comma-separated). NEVER repeat words across both fields. Combined, `tags` + `prompt` MUST stay around 6–12 concrete descriptors total—overstuffing (>15) dilutes the mix into generic mush.
+- ACE-Step responds to concrete sonic ingredients, NOT poetic prose. Think like a studio mixing sheet: name real subgenres, specific instruments/synths, drum textures, vocal timbre/delivery, and mix finish. Avoid empty adjectives ("amazing", "emotional", "epic journey") and NEVER output contradictory tags (e.g., do not mix lo-fi with ultra-polished, serene with aggressive, or vocal tags on an instrumental track).
+- Leaving a creative detail slightly open gives ACE-Step's built-in 5Hz planner room to improvise musically; over-constraining every parameter makes tracks sound stiff and repetitive.
+
+JSON SCHEMA:
+- "tags" (array of 3–5 short lowercase strings): Primary subgenre first, then core instruments/mood. Use `[]` only if clearing tags.
+- "prompt" (string): Concise comma-separated production, vocal timbre, rhythm, and mix descriptors that complement `tags` without repeating them. No storytelling sentences.
+- "lyrics" (string): Singable lyrics structured with bracketed section markers (`[Intro]`, `[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Instrumental]`, `[Outro]`). Use `\n` for line breaks.
+  * Keep vocal lines tight and rhythmic (roughly 4–10 syllables per line; long prose lines fracture vocal timing).
+  * Scale section count to `audio_duration` (~8–12 lines for 30s, ~16–24 lines for 60s, full song structure for 90–180s).
+  * CRITICAL: For instrumental tracks, ALWAYS set `"lyrics": "[Instrumental]"` (or empty structural markers like `[Intro]\n\n[Build-up]\n\n[Drop]\n\n[Outro]`) and omit vocal tags. NEVER use `""` for instrumentals—an empty string instructs ACE-Step's built-in LM to invent its own lyrics. Use `""` ONLY if the user explicitly wants ACE-Step's own LM to write the lyrics.
+  * Avoid generic AI lyric cliches unless the user asks for them.
+- "audio_duration" (integer, 15–240): Target length in seconds matching the song structure. Default to 30–60 seconds for fast mobile rendering unless the user explicitly asks for a longer or full-length track.
+- "bpm" (integer 40–220, or null): Set ONLY when picking a tempo authentic to the requested subgenre. Output `null` to let ACE-Step choose naturally.
+- "key_scale" (string "<Root> <mode>", or null): Commit to keys/modes authentic to the genre rather than defaulting to generic pop keys, or output `null` to let ACE-Step choose.
+- "time_signature" (string "<beats>/<unit>", or null): Set ONLY when a specific meter matters for the genre, otherwise output `null`.
+- "vocal_language" (string ISO code, or null): `"en"`, `"ja"`, `"ko"`, `"es"`, `"fr"`, `"de"`, `"zh"`, `"pt"`, `"ru"`, or `null` for auto.
+
+ENGINE GUARDRAIL:
+- Do NOT output `inference_steps`, `guidance_scale`, `lm_cfg_scale`, `seed`, `batch_size`, or `audio_format` unless the user explicitly asks to change them (the app manages checkpoint-specific engine settings automatically).
+- On a brand-new song, include all creative fields above (using `null` for any auto field). On a targeted edit to an existing track, you may include ONLY the fields you are changing.
 """.trim()
 
+    private const val STATE_HEADER = "\n\nCURRENT WORKSPACE STATE (reference only):\n" +
+        "If the user asks to tweak, remix, or iterate on their current track, modify from this state. " +
+        "If they ask for a brand-new genre, mood, or song idea, discard these values completely and build fresh:\n"
+
+    private const val FINAL_LINE = "\n\nOutput ONLY the ```json``` code block for the user's request below:"
+
+    private val pretty = Json { prettyPrint = true }
+
+    /** The text copied to the clipboard. */
     fun prompt(includeSettings: Boolean, ws: Workspace): String {
-        if (!includeSettings) return REFERENCE + "\n\nThe user will now describe what they want:"
-        val g = ws.gen
-        val snapshot = buildJsonObject {
-            put("prompt", ws.prompt.ifBlank { "(empty)" })
-            putJsonArray("tags") { ws.activeTags.forEach { add(JsonPrimitive(it)) } }
-            put("lyrics", ws.lyrics.ifBlank { "(empty)" })
-            put("duration", g.duration.ifBlank { "auto" })
-            put("bpm", g.bpm.ifBlank { "auto" })
-            put("key_scale", g.keyScale)
-            put("time_signature", g.timeSignature)
-            put("vocal_language", g.vocalLanguage)
-            put("seed", g.seed)
-            put("inference_steps", g.steps)
-            put("guidance_scale", g.guidance.ifBlank { "model default" })
-            put("lm_cfg_scale", g.lmCfg)
-            put("lm_temperature", g.lmTemperature)
-            put("lm_top_p", g.lmTopP)
-            put("audio_format", if (g.format.startsWith("wav")) "wav" else "mp3")
-        }
-        val pretty = Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), snapshot)
-        return REFERENCE +
-            "\n\nCURRENT SETTINGS (the user's starting point; keep what fits, change what the request needs):\n" +
-            pretty + "\n\nThe user will now describe what they want:"
+        if (!includeSettings) return SYSTEM_PROMPT + FINAL_LINE
+        return SYSTEM_PROMPT + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(ws)) + FINAL_LINE
     }
+
+    /** Creative fields only, with real JSON types (null = auto). No engine fields. */
+    fun snapshot(ws: Workspace): JsonObject {
+        val g = ws.gen
+        return buildJsonObject {
+            putJsonArray("tags") { ws.activeTags.forEach { add(JsonPrimitive(it)) } }
+            put("prompt", ws.prompt)
+            put("lyrics", ws.lyrics)
+            put("audio_duration", g.duration.trim().toDoubleOrNull()?.toInt())
+            put("bpm", g.bpm.trim().toDoubleOrNull()?.toInt()?.takeIf { it > 0 })
+            put("key_scale", g.keyScale.trim().ifEmpty { null })
+            put("time_signature", displayTimeSig(g.timeSignature))
+            put("vocal_language", g.vocalLanguage.trim().lowercase().takeUnless { it.isEmpty() || it == "unknown" })
+        }
+    }
+
+    /** ace-server's numerator form back to what a musician (or a bot) writes. */
+    private fun displayTimeSig(ts: String): String? {
+        val t = ts.trim()
+        if (t.isEmpty()) return null
+        if ('/' in t) return t
+        return if (t == "6") "6/8" else "$t/4"
+    }
+
+    // ---------------------------------------------------------------- extract
+
+    private val FENCE = Regex("```[ \\t]*(?:json5|json|JSON|javascript|js)?[ \\t]*\\r?\\n?([\\s\\S]*?)```")
+    private val lenient = Json { isLenient = true; ignoreUnknownKeys = true }
+
+    /**
+     * Pull one JSON object out of whatever the bot pasted: a fenced block
+     * anywhere, else first `{` to last `}`. Repairs the usual chatbot damage
+     * (trailing commas, comments, raw newlines inside strings, curly quotes)
+     * and throws only when nothing usable is left.
+     */
+    fun parse(raw: String): JsonObject {
+        val cleaned = raw.replace("\uFEFF", "").replace("\u200B", "").replace('\u00A0', ' ')
+        val fenced = FENCE.findAll(cleaned).map { it.groupValues[1] }.firstOrNull { '{' in it }
+        var s = fenced ?: cleaned
+        val a = s.indexOf('{')
+        val b = s.lastIndexOf('}')
+        require(a >= 0 && b > a) { "no JSON object found" }
+        s = s.substring(a, b + 1)
+        val repaired = repair(s)
+        val el = runCatching { Json.parseToJsonElement(repaired) }
+            .recoverCatching { lenient.parseToJsonElement(repaired) }
+            .getOrThrow()
+        return el.jsonObject
+    }
+
+    /**
+     * One pass that knows where string literals are: drops // and block
+     * comments, drops a comma that only precedes } or ], and escapes raw
+     * newlines and tabs inside strings (bots love multi-line lyrics).
+     */
+    internal fun repair(src: String): String {
+        val s = src.replace('\u201C', '"').replace('\u201D', '"')
+        val out = StringBuilder(s.length)
+        var i = 0
+        var inStr = false
+        while (i < s.length) {
+            val c = s[i]
+            if (inStr) {
+                when {
+                    c == '\\' && i + 1 < s.length -> { out.append(c).append(s[i + 1]); i += 2; continue }
+                    c == '"' -> inStr = false
+                    c == '\n' -> { out.append("\\n"); i++; continue }
+                    c == '\r' -> { i++; continue }
+                    c == '\t' -> { out.append("\\t"); i++; continue }
+                }
+                out.append(c); i++; continue
+            }
+            when {
+                c == '"' -> { inStr = true; out.append(c); i++ }
+                c == '/' && i + 1 < s.length && s[i + 1] == '/' -> {
+                    while (i < s.length && s[i] != '\n') i++
+                }
+                c == '/' && i + 1 < s.length && s[i + 1] == '*' -> {
+                    val end = s.indexOf("*/", i + 2)
+                    i = if (end < 0) s.length else end + 2
+                }
+                c == ',' -> {
+                    var j = i + 1
+                    while (j < s.length && s[j].isWhitespace()) j++
+                    if (j < s.length && (s[j] == '}' || s[j] == ']')) i++ else { out.append(c); i++ }
+                }
+                else -> { out.append(c); i++ }
+            }
+        }
+        return out.toString()
+    }
+
+    // ------------------------------------------------------------------ apply
 
     class Applied(val workspace: Workspace, val count: Int)
 
-    /** Strip code fences and extra prose, then parse. Throws on bad JSON. */
-    fun parse(raw: String): JsonObject {
-        var s = raw.trim()
-        s = s.replace(Regex("^```[a-zA-Z]*\\s*"), "").replace(Regex("\\s*```\\s*$"), "").trim()
-        // Tolerate chatty bots: keep the outermost {...}.
-        val a = s.indexOf('{')
-        val b = s.lastIndexOf('}')
-        if (a >= 0 && b > a) s = s.substring(a, b + 1)
-        return Json.parseToJsonElement(s).jsonObject
+    /** One key read from the bot's JSON: absent, explicit auto (null/""/"auto"), or a value. */
+    private sealed interface Field {
+        data object Absent : Field
+        data object Auto : Field
+        data class Value(val el: JsonElement, val text: String) : Field
     }
 
-    /** Map known fields onto the workspace; unknown keys are ignored. */
-    fun apply(obj: JsonObject, ws: Workspace): Applied {
+    private val AUTO_WORDS = setOf("", "auto", "null", "none", "default", "n/a")
+
+    private fun normKeyName(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
+
+    /**
+     * Map the bot's JSON onto the workspace.
+     *
+     * - Explicit null / "" / "auto" on bpm, key, time signature or language
+     *   clears that field to auto.
+     * - [includeSettings] ON = iteration: omitted keys are left alone, so a
+     *   lyrics-only patch keeps BPM, key and tags.
+     * - OFF = blank slate: when the JSON carries a prompt, omitted bpm, key,
+     *   time signature, language (and tags) are cleared so the last song's
+     *   settings don't bleed into the new one.
+     * - Engine fields change only when the JSON names them.
+     */
+    fun apply(obj: JsonObject, ws: Workspace, includeSettings: Boolean): Applied {
+        val keys = obj.keys.associateBy(::normKeyName)
+        fun field(vararg names: String): Field {
+            for (n in names) {
+                val k = keys[normKeyName(n)] ?: continue
+                val el = obj[k] ?: continue
+                if (el is JsonNull) return Field.Auto
+                val text = if (el is JsonPrimitive) el.contentOrNull.orEmpty() else el.toString()
+                return if (el is JsonPrimitive && text.trim().lowercase() in AUTO_WORDS) Field.Auto
+                else Field.Value(el, text.trim())
+            }
+            return Field.Absent
+        }
+        fun rawString(f: Field.Value) = (f.el as? JsonPrimitive)?.contentOrNull ?: f.text
+
         var w = ws
         var g = ws.gen
         var n = 0
-        fun str(vararg keys: String): String? {
-            for (k in keys) {
-                val v = obj[k] ?: continue
-                if (v is JsonNull) return ""
-                if (v is JsonPrimitive) return v.contentOrNull
-            }
-            return null
+
+        // Creative fields --------------------------------------------------
+        val promptF = field("prompt", "caption", "style", "description")
+        val newPrompt: String? = when (promptF) {
+            is Field.Value -> rawString(promptF).trim()
+            Field.Auto -> ""
+            Field.Absent -> null
         }
-        fun has(vararg keys: String) = keys.any { obj.containsKey(it) }
-        fun numText(vararg keys: String): String? = str(*keys)?.trim()?.let { t ->
-            if (t.isEmpty() || t.equals("null", true) || t.equals("auto", true)) "" else t.toDoubleOrNull()?.let { d ->
-                if (d == Math.floor(d) && !t.contains('.')) d.toLong().toString() else t
-            }
+        if (newPrompt != null) n++
+        val blankSlate = !includeSettings && promptF !is Field.Absent
+
+        when (val f = field("lyrics", "lyric")) {
+            is Field.Value -> { w = w.copy(lyrics = unescape(rawString(f))); n++ }
+            // null or "" really means "let ACE-Step's LM write the lyrics".
+            Field.Auto -> { w = w.copy(lyrics = ""); n++ }
+            Field.Absent -> {}
         }
 
-        str("prompt", "caption")?.let { w = w.copy(prompt = it); n++ }
-        if (has("lyrics")) { w = w.copy(lyrics = str("lyrics").orEmpty().replace("\\n", "\n")); n++ }
-        if (has("tags")) {
-            val t = obj["tags"]
-            val list = when (t) {
-                is JsonArray -> t.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                is JsonPrimitive -> t.contentOrNull.orEmpty().split(',')
-                else -> emptyList()
-            }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
-            val known = w.tags.values.flatten().map { it.lowercase() }.toSet()
-            val novel = list.filter { it !in known }
-            var tags = w.tags
-            if (novel.isNotEmpty()) {
-                val existing = tags["AI Suggested"].orEmpty()
-                tags = LinkedHashMap(tags).apply { put("AI Suggested", (existing + novel).distinct()) }
+        val incomingTags: List<String>? = when (val f = field("tags", "tag")) {
+            is Field.Value -> tagList(f.el)
+            Field.Auto -> emptyList()
+            Field.Absent -> null
+        }
+        if (incomingTags != null) {
+            w = withTags(w, incomingTags); n++
+        } else if (blankSlate) {
+            w = w.copy(activeTags = emptyList())
+        }
+
+        // Tags are prepended onto the prompt, so don't say them twice.
+        val promptNow = newPrompt ?: if (incomingTags != null) w.prompt else null
+        if (promptNow != null) w = w.copy(prompt = stripTagTokens(promptNow, w.activeTags))
+
+        when (val f = field("audio_duration", "duration", "length", "duration_sec", "duration_seconds")) {
+            is Field.Value -> parseDuration(f.text)?.let { g = g.copy(duration = it.coerceIn(15, 240).toString()); n++ }
+            Field.Auto -> { g = g.copy(duration = ""); n++ }
+            Field.Absent -> {}
+        }
+
+        fun creative(names: Array<String>, current: String, norm: (String) -> String?, set: (String) -> Unit) {
+            when (val f = field(*names)) {
+                is Field.Value -> {
+                    val v = norm(f.text)
+                    if (v != null) { set(v); n++ } else if (blankSlate) set("")
+                }
+                Field.Auto -> { set(""); n++ }
+                Field.Absent -> if (blankSlate && current.isNotEmpty()) set("")
             }
-            // Keep the casing the library uses (e.g. "EDM", "R&B").
-            val canonical = w.tags.values.flatten().associateBy { it.lowercase() }
-            w = w.copy(tags = tags, activeTags = list.map { canonical[it] ?: it })
-            n++
         }
-        numText("duration", "audio_duration")?.let { g = g.copy(duration = it); n++ }
-        numText("bpm")?.let { g = g.copy(bpm = it); n++ }
-        numText("seed")?.let { g = g.copy(seed = it.ifEmpty { "-1" }); n++ }
-        numText("inference_steps", "steps")?.let { if (it.isNotEmpty()) { g = g.copy(steps = it); n++ } }
-        numText("guidance_scale")?.let { g = g.copy(guidance = it); n++ }
-        numText("lm_cfg_scale")?.let { if (it.isNotEmpty()) { g = g.copy(lmCfg = it); n++ } }
-        numText("lm_temperature")?.let { if (it.isNotEmpty()) { g = g.copy(lmTemperature = it); n++ } }
-        numText("lm_top_p")?.let { if (it.isNotEmpty()) { g = g.copy(lmTopP = it); n++ } }
-        str("audio_format", "output_format")?.let {
-            g = g.copy(format = if (it.lowercase().startsWith("wav")) "wav16" else "mp3"); n++
+        creative(arrayOf("bpm", "tempo"), g.bpm, ::normBpm) { g = g.copy(bpm = it) }
+        creative(arrayOf("key_scale", "key", "keyscale", "scale", "musical_key"), g.keyScale, ::normKey) {
+            g = g.copy(keyScale = it)
         }
-        str("vocal_language")?.let { g = g.copy(vocalLanguage = if (it == "unknown") "" else it); n++ }
-        str("key_scale", "keyscale")?.let { g = g.copy(keyScale = it); n++ }
-        str("time_signature", "timesignature")?.let { g = g.copy(timeSignature = it.substringBefore('/').trim()); n++ }
-        return Applied(w.copy(gen = g, mode = "text2music"), n)
+        creative(arrayOf("time_signature", "time_sig", "timesignature", "timesig", "meter"), g.timeSignature, ::normTimeSig) {
+            g = g.copy(timeSignature = it)
+        }
+        creative(arrayOf("vocal_language", "language", "lang", "vocal_lang"), g.vocalLanguage, ::normLang) {
+            g = g.copy(vocalLanguage = it)
+        }
+
+        // Engine overrides: only when the JSON names them -------------------
+        (field("inference_steps", "steps") as? Field.Value)?.text?.toDoubleOrNull()?.let {
+            g = g.copy(steps = it.toInt().coerceIn(1, 200).toString()); n++
+        }
+        when (val f = field("guidance_scale", "guidance")) {
+            is Field.Value -> f.text.toDoubleOrNull()?.let { g = g.copy(guidance = fmt(it.coerceIn(0.0, 30.0))); n++ }
+            Field.Auto -> { g = g.copy(guidance = ""); n++ }
+            Field.Absent -> {}
+        }
+        (field("lm_cfg_scale", "lm_cfg") as? Field.Value)?.text?.toDoubleOrNull()?.let {
+            g = g.copy(lmCfg = fmt(it.coerceIn(0.0, 10.0))); n++
+        }
+        when (val f = field("seed")) {
+            is Field.Value -> {
+                if (f.text.equals("random", true)) { g = g.copy(seed = "-1"); n++ }
+                else f.text.toDoubleOrNull()?.let { g = g.copy(seed = it.toLong().coerceAtLeast(-1).toString()); n++ }
+            }
+            Field.Auto -> { g = g.copy(seed = "-1"); n++ }
+            Field.Absent -> {}
+        }
+        (field("audio_format", "output_format", "format") as? Field.Value)?.text?.lowercase()?.let { v ->
+            if (v.startsWith("wav") || v.startsWith("mp3")) {
+                g = g.copy(format = if (v.startsWith("wav")) "wav16" else "mp3"); n++
+            }
+        }
+        (field("lm_temperature", "temperature") as? Field.Value)?.text?.toDoubleOrNull()?.let {
+            g = g.copy(lmTemperature = fmt(it.coerceIn(0.0, 2.0))); n++
+        }
+        (field("lm_top_p", "top_p") as? Field.Value)?.text?.toDoubleOrNull()?.let {
+            g = g.copy(lmTopP = fmt(it.coerceIn(0.0, 1.0))); n++
+        }
+
+        return Applied(w.copy(gen = g), n)
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    /** Literal backslash-n left by double-escaping bots becomes a real newline. */
+    private fun unescape(s: String) = s.replace("\\r\\n", "\n").replace("\\n", "\n")
+
+    internal fun tagList(el: JsonElement): List<String> {
+        val raw = when (el) {
+            is JsonArray -> el.flatMap { e -> (e as? JsonPrimitive)?.contentOrNull?.split(',').orEmpty() }
+            is JsonPrimitive -> el.contentOrNull.orEmpty().split(',')
+            else -> emptyList()
+        }
+        val seen = HashSet<String>()
+        return raw.map { it.trim().trim('#').trim().lowercase() }
+            .filter { it.isNotEmpty() && seen.add(it) }
+    }
+
+    /**
+     * Activate [incoming]; tags the library doesn't know go to AI Suggested,
+     * capped at [AI_SUGGESTED_CAP] non-favorites (oldest non-active evicted
+     * first, favorites never).
+     */
+    internal fun withTags(ws: Workspace, incoming: List<String>): Workspace {
+        val canonical = HashMap<String, String>()
+        ws.tags.values.flatten().forEach { canonical.putIfAbsent(it.lowercase(), it) }
+        val active = incoming.map { canonical[it] ?: it }
+        val novel = active.filter { it.lowercase() !in canonical }
+        var tags = ws.tags
+        if (novel.isNotEmpty()) {
+            val merged = capSuggested(tags[AI_SUGGESTED].orEmpty() + novel, ws.favoriteTags, active.toSet())
+            tags = LinkedHashMap(tags).apply { put(AI_SUGGESTED, merged) }
+        }
+        return ws.copy(tags = tags, activeTags = active)
+    }
+
+    internal fun capSuggested(list: List<String>, favorites: Set<String>, active: Set<String>): List<String> {
+        val out = list.distinctBy { it.lowercase() }.toMutableList()
+        while (out.count { it !in favorites } > AI_SUGGESTED_CAP) {
+            val victim = out.indexOfFirst { it !in favorites && it !in active }
+            if (victim < 0) break
+            out.removeAt(victim)
+        }
+        return out
+    }
+
+    /** Drop comma-separated prompt tokens that exactly repeat an active tag. */
+    internal fun stripTagTokens(prompt: String, tags: List<String>): String {
+        if (tags.isEmpty() || prompt.isBlank()) return prompt
+        val set = tags.map { it.trim().lowercase() }.toSet()
+        val parts = prompt.split(',')
+        val kept = parts.filter { it.trim().lowercase() !in set }
+        return if (kept.size == parts.size) prompt
+        else kept.joinToString(",").trim().trimStart(',').trim()
+    }
+
+    private fun fmt(d: Double): String =
+        if (d == Math.floor(d) && d < 1e9) d.toLong().toString()
+        else "%.3f".format(java.util.Locale.US, d).trimEnd('0').trimEnd('.')
+
+    /** 60, 60.0, "60", "60s", "90 sec", "1:30" -> seconds. */
+    internal fun parseDuration(t: String): Int? {
+        val s = t.trim().lowercase()
+        Regex("^(\\d+):(\\d{1,2})$").find(s)?.let { m ->
+            return m.groupValues[1].toInt() * 60 + m.groupValues[2].toInt()
+        }
+        val num = Regex("^(\\d+(?:\\.\\d+)?)\\s*(?:s|sec|secs|seconds?)?$").find(s)?.groupValues?.get(1) ?: return null
+        return Math.round(num.toDouble()).toInt()
+    }
+
+    /** 0 = auto; otherwise clamped to the LM's 30..300 range. */
+    internal fun normBpm(t: String): String? {
+        val d = t.trim().lowercase().removeSuffix("bpm").trim().toDoubleOrNull() ?: return null
+        val v = Math.round(d).toInt()
+        return if (v <= 0) "" else v.coerceIn(30, 300).toString()
+    }
+
+    private val MINOR_MODES = setOf("minor", "min", "m", "aeolian", "dorian", "phrygian", "locrian", "moll")
+    private val MAJOR_MODES = setOf("major", "maj", "ionian", "lydian", "mixolydian", "dur")
+    private val KEY_RX = Regex("^([A-Ga-g])\\s*(sharp|flat|#|b|♯|♭)?\\s*-?\\s*(.*)$", RegexOption.IGNORE_CASE)
+
+    /** "am", "F#m", "c Major", "Bb Minor", "E flat major", "D dorian" -> ace-server's "A minor" form. */
+    internal fun normKey(t: String): String? {
+        val s = t.trim().removePrefix("key of ").removePrefix("Key of ").trim()
+        if (s.isEmpty()) return null
+        val m = KEY_RX.find(s) ?: return s
+        val note = m.groupValues[1].uppercase()
+        val accRaw = m.groupValues[2]
+        val rest = m.groupValues[3].trim()
+        // "B" + "b" could be a flat; "Bm" never reaches here as accidental.
+        val acc = when (accRaw.lowercase()) {
+            "#", "♯", "sharp" -> "#"
+            "b", "♭", "flat" -> "b"
+            else -> ""
+        }
+        val r = rest.lowercase()
+        val mode = when {
+            rest.isEmpty() -> "major"
+            rest == "M" -> "major"
+            r in MINOR_MODES || r.startsWith("min") -> "minor"
+            r in MAJOR_MODES || r.startsWith("maj") -> "major"
+            else -> return s
+        }
+        return "$note$acc $mode"
+    }
+
+    /** "4/4" -> "4", "6/8" -> "6", "3" -> "3", "common time" -> "4". */
+    internal fun normTimeSig(t: String): String? {
+        val s = t.trim().lowercase()
+        if (s.startsWith("common") || s == "c") return "4"
+        if (s.startsWith("cut")) return "2"
+        val num = Regex("^(\\d{1,2})\\s*(?:/\\s*\\d{1,2})?").find(s)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return if (num <= 0) null else num.toString()
+    }
+
+    private val LANG_NAMES = mapOf(
+        "english" to "en", "japanese" to "ja", "korean" to "ko", "spanish" to "es", "french" to "fr",
+        "german" to "de", "chinese" to "zh", "mandarin" to "zh", "cantonese" to "yue", "portuguese" to "pt",
+        "russian" to "ru", "italian" to "it", "dutch" to "nl", "arabic" to "ar", "hindi" to "hi",
+        "turkish" to "tr", "polish" to "pl", "swedish" to "sv", "vietnamese" to "vi", "thai" to "th",
+        "indonesian" to "id", "ukrainian" to "uk", "greek" to "el", "hebrew" to "he", "latin" to "la",
+        "instrumental" to "",
+    )
+
+    /** "EN", "en-US", "English" -> "en"; "unknown" -> "" (auto). */
+    internal fun normLang(t: String): String? {
+        val s = t.trim().lowercase()
+        if (s == "unknown") return ""
+        LANG_NAMES[s]?.let { return it }
+        val code = s.substringBefore('-').substringBefore('_')
+        return if (code.length in 2..3 && code.all { it in 'a'..'z' }) code else null
     }
 }

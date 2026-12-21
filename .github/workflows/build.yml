@@ -167,6 +167,9 @@ jobs:
           fi
           echo "CI_DEBUG_KEYSTORE=$PWD/.ci-signing/debug.keystore" >> "$GITHUB_ENV"
 
+      - name: Unit tests (BYOB prompt and applier)
+        run: gradle --no-daemon :app:testReleaseUnitTest
+
       - name: Assemble APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

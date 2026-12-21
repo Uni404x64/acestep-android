@@ -66,8 +66,16 @@ fun ByobSheet(onClose: () -> Unit) {
             )
             return
         }
+        val result = Byob.apply(obj, app.workspace.value, ui.byobIncludeSettings)
+        if (result.count == 0) {
+            badJsonStreak++
+            toast(
+                if (badJsonStreak >= 3) "Bro. Your AI is broken. Go slap it or get a different one."
+                else "❌ That JSON has no song fields in it (prompt, lyrics, tags...)",
+            )
+            return
+        }
         badJsonStreak = 0
-        val result = Byob.apply(obj, app.workspace.value)
         app.workspace.update { result.workspace }
         app.ui.update { it.copy(lastByob = raw) }
         box = ""
@@ -105,8 +113,9 @@ fun ByobSheet(onClose: () -> Unit) {
             )
         }
         DimText(
-            if (ui.byobIncludeSettings) "Your current prompt, lyrics, tags and settings ride along as a starting point."
-            else "Blank slate: the AI starts from scratch.",
+            if (ui.byobIncludeSettings) "Iterate: your current prompt, lyrics, tags, duration, BPM, key, meter and language ride along. " +
+                "Fields the AI leaves out stay as they are."
+            else "Blank slate: the AI starts fresh, and BPM, key, meter, language and tags it leaves out reset to auto.",
         )
 
         SectionHeader("Step 2 — Bring JSON back")

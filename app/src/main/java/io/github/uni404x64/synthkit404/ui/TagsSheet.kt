@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
+import io.github.uni404x64.synthkit404.data.Byob
 import io.github.uni404x64.synthkit404.ui.theme.LocalPalette
 import io.github.uni404x64.synthkit404.ui.theme.Mono
 import io.github.uni404x64.synthkit404.ui.theme.SectionStyle
@@ -97,6 +99,16 @@ fun TagsSheet(onDone: () -> Unit) {
                         val activeHere = tags.count { it in ws.activeTags }
                         if (activeHere > 0) Text("$activeHere", color = p.accent, fontFamily = Mono,
                             modifier = Modifier.padding(end = 6.dp))
+                        if (cat == Byob.AI_SUGGESTED && tags.any { it !in ws.favoriteTags }) {
+                            TextButton(onClick = {
+                                app.workspace.update {
+                                    val kept = it.tags[cat].orEmpty().filter { t -> t in it.favoriteTags }
+                                    it.copy(tags = LinkedHashMap(it.tags).apply { if (kept.isEmpty()) remove(cat) else put(cat, kept) })
+                                }
+                            }, modifier = Modifier.height(44.dp)) {
+                                Text("Clear", color = p.red, fontSize = 12.sp)
+                            }
+                        }
                         TextButton(onClick = { dialog = TagDialog.AddTag(cat) }, modifier = Modifier.size(44.dp)) {
                             Text("+", color = p.accent, fontSize = 20.sp)
                         }

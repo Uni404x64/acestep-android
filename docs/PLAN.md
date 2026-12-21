@@ -141,3 +141,24 @@ unchanged apart from extra real request fields.
   library) saved with a 400 ms debounce; UI prefs saved on change.
 - **Repaint / Cover / Extend:** layout and file picker only; generating in
   those modes says it lands in Phase 3.
+
+## BYOB v2 (2026-12-21, Uni's spec)
+
+- Copied prompt is Uni's ACE-Step 1.5 template verbatim. With Include
+  Settings ON it appends CURRENT WORKSPACE STATE as typed JSON (tags, prompt,
+  lyrics, audio_duration, bpm, key_scale, time_signature, vocal_language;
+  null = auto) and never any engine field.
+- Field formats checked in native/acestep.cpp: metadata-fsm.h builds the LM's
+  value trees from timesignature "2|3|4|6" (numerator only), keyscale
+  "<Note><#|b> <major|minor>", language ISO codes plus "unknown"; bpm 30-300.
+  The applier converts "4/4", "f#m", "English" etc. to those.
+- Extractor: first fenced block anywhere, else first { to last }; repairs
+  trailing commas, comments, raw newlines in strings, curly quotes.
+- Applier: key aliases (caption/style/description, duration, key/keyscale,
+  time_sig, language, camelCase), clamps, explicit null/""/"auto" clears;
+  Include Settings ON leaves omitted keys alone, OFF + a prompt clears omitted
+  bpm/key/meter/language/tags. Engine fields only when named.
+- AI Suggested capped at 25 non-favorites (oldest non-active evicted), Clear
+  button on its header.
+- app/src/test/.../ByobTest.kt covers the spec's verification list and runs
+  in CI before assembling.
