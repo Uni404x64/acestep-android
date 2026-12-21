@@ -33,8 +33,12 @@ object EngineDefaults {
     /** Fixed count, not core count: keeps work off efficiency cores and limits heat. */
     const val CPU_THREADS = 4
 
-    /** Overrides ace-server's desktop tiling (1024 / 64). */
-    const val VAE_CHUNK = 64
+    /**
+     * Overrides ace-server's desktop tiling (1024 / 64). 256 latent frames per
+     * tile (~10 s of audio) keeps peak RAM phone-sized; a lean 16-frame overlap
+     * means each tile keeps 224 of its 256 frames instead of throwing half away.
+     */
+    const val VAE_CHUNK = 256
     const val VAE_OVERLAP = 16
 
     /** One of ggml-hexagon's GGML_HEXAGON_POWER_MODE names. */

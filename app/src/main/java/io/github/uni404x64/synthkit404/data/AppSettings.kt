@@ -89,6 +89,10 @@ class AppSettings(context: Context) {
         if (v >= SETTINGS_VERSION) return
         val e = prefs.edit()
         if (v < 2 && prefs.getString("hex_precision", null) == "fp16") e.putString("hex_precision", "fp32")
+        // v4: VAE tiles 64/16 -> 256/16; only the old default moves, a custom pair stays.
+        if (v < 4 && prefs.getInt("vae_chunk", 64) == 64 && prefs.getInt("vae_overlap", 16) == 16) {
+            e.putInt("vae_chunk", EngineDefaults.VAE_CHUNK).putInt("vae_overlap", EngineDefaults.VAE_OVERLAP)
+        }
         // v3: the VAE-on-CPU switch became a 3-way device picker.
         if (v < 3 && prefs.contains("vae_on_cpu")) {
             e.putString("vae_device", if (prefs.getBoolean("vae_on_cpu", true)) "cpu" else "same").remove("vae_on_cpu")
@@ -121,6 +125,6 @@ class AppSettings(context: Context) {
     }
 
     companion object {
-        const val SETTINGS_VERSION = 3
+        const val SETTINGS_VERSION = 4
     }
 }

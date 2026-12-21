@@ -39,7 +39,7 @@ data class EngineProgress(val stage: String, val step: Int = 0, val total: Int =
  * keeps a ring buffer of its output for the diagnostics console, and notices
  * when it dies.
  *
- * Flags: --vae-chunk/--vae-overlap from settings (default 64/16), never
+ * Flags: --vae-chunk/--vae-overlap from settings (default 256/16), never
  * --keep-loaded (ace-server then loads one model at a time and frees it, which
  * keeps peak RAM phone-sized), optional --no-fa and --clamp-fp16.
  */
