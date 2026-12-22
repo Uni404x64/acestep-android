@@ -54,4 +54,24 @@ class AcceleratorEnvTest {
         assertEquals("GPUOpenCL", Backend.OPENCL.ggmlDevice)
         assertEquals(null, Backend.CPU.ggmlDevice)
     }
+
+    @Test fun extraEnvParsing() {
+        val p = EngineEnv.parseExtraEnv(
+            "GGML_VK_SERIALIZE_SUBMISSIONS=1\nGGML_VK_MAX_NODES_PER_SUBMIT=1 ; GGML_VK_DISABLE_FUSION\n" +
+                "ACE_STAGE_DEVICES=VAE=CPU,LM=CPU LD_LIBRARY_PATH=/x lowercase=1",
+        )
+        assertEquals("1", p.vars["GGML_VK_SERIALIZE_SUBMISSIONS"])
+        assertEquals("1", p.vars["GGML_VK_MAX_NODES_PER_SUBMIT"])
+        assertEquals("1", p.vars["GGML_VK_DISABLE_FUSION"]) // bare key = 1
+        assertEquals("VAE=CPU,LM=CPU", p.vars["ACE_STAGE_DEVICES"])
+        assertEquals(listOf("LD_LIBRARY_PATH=/x", "lowercase=1"), p.rejected)
+    }
+
+    @Test fun extraEnvOverridesAndAppliesOnCpuToo() {
+        val e = env(EngineSettings(backend = Backend.HEXAGON, extraEnv = "GGML_HEXAGON_OPLOWER=1 GGML_VK_DISABLE_F16=1"))
+        assertEquals("1", e["GGML_HEXAGON_OPLOWER"]) // fp32 default would say 0
+        assertEquals("1", e["GGML_VK_DISABLE_F16"])
+        assertEquals("1", env(EngineSettings(backend = Backend.CPU, extraEnv = "GGML_VK_DISABLE_F16=1"))["GGML_VK_DISABLE_F16"])
+        assertFalse(env(EngineSettings(backend = Backend.CPU)).containsKey("GGML_VK_DISABLE_F16"))
+    }
 }

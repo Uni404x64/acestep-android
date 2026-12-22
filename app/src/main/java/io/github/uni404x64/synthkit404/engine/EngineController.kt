@@ -93,7 +93,7 @@ class EngineController(
             a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir &&
             a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf &&
             a.hexagonPrecision == b.hexagonPrecision && a.hexagonOpFilter == b.hexagonOpFilter &&
-            a.vaeDevice == b.vaeDevice && a.lmOnCpu == b.lmOnCpu && a.noBatchCfg == b.noBatchCfg
+            a.vaeDevice == b.vaeDevice && a.lmOnCpu == b.lmOnCpu && a.extraEnv.trim() == b.extraEnv.trim() && a.noBatchCfg == b.noBatchCfg
 
     private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
         _state.value = EngineState.Starting

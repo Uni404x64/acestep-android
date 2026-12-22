@@ -249,6 +249,25 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                 ToggleRow("Split CFG passes (--no-batch-cfg)", s.noBatchCfg) { v ->
                     app.settings.update { it.copy(noBatchCfg = v) }
                 }
+                var envText by remember(s.extraEnv) { mutableStateOf(s.extraEnv) }
+                OutlinedTextField(
+                    value = envText,
+                    onValueChange = { v -> envText = v; app.settings.update { it.copy(extraEnv = v.take(2000)) } },
+                    label = { Text("Extra engine env (KEY=VALUE)") },
+                    placeholder = { Text("GGML_VK_SERIALIZE_SUBMISSIONS=1\nGGML_VK_MAX_NODES_PER_SUBMIT=1") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val parsed = remember(s.extraEnv) { EngineEnv.parseExtraEnv(s.extraEnv) }
+                Text(
+                    "One per line or space-separated; GGML_* and ACE_* only. Vulkan tests: " +
+                        "GGML_VK_SERIALIZE_SUBMISSIONS=1 + GGML_VK_MAX_NODES_PER_SUBMIT=1 (names the crashing node), " +
+                        "GGML_VK_DISABLE_FUSION=1, GGML_VK_DISABLE_F16=1. The values show in the log's accelerator env line." +
+                        (if (parsed.vars.isNotEmpty()) " Active: ${parsed.vars.size}." else "") +
+                        (if (parsed.rejected.isNotEmpty()) " Ignored: ${parsed.rejected.joinToString(" ")}" else ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (parsed.rejected.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(
                     "Changes apply on the next render; the engine restarts by itself.",
                     style = MaterialTheme.typography.bodySmall,

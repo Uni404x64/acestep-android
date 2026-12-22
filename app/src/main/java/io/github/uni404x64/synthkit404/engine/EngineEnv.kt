@@ -96,7 +96,31 @@ object EngineEnv {
             env["GGML_HEXAGON_OPLOWER"] = lower
             if (s.hexagonOpFilter.isNotBlank()) env["GGML_HEXAGON_OPFILTER"] = s.hexagonOpFilter.trim()
         }
+        // Debug field last, so it can override anything above.
+        env.putAll(parseExtraEnv(s.extraEnv).vars)
         return env
+    }
+
+    class ExtraEnv(val vars: Map<String, String>, val rejected: List<String>)
+
+    private val ENV_KEY = Regex("^(GGML|ACE)_[A-Z0-9_]+$")
+
+    /**
+     * The Engine settings debug field: KEY=VALUE pairs separated by spaces,
+     * newlines or semicolons (commas stay inside a value, as in
+     * ACE_STAGE_DEVICES=VAE=CPU,LM=CPU). A bare KEY means KEY=1. Only
+     * GGML_* and ACE_* names pass, so the field can't clobber
+     * LD_LIBRARY_PATH or the like.
+     */
+    fun parseExtraEnv(text: String): ExtraEnv {
+        val vars = LinkedHashMap<String, String>()
+        val rejected = mutableListOf<String>()
+        text.split(Regex("[\\s;]+")).map { it.trim() }.filter { it.isNotEmpty() }.forEach { tok ->
+            val key = tok.substringBefore('=').trim()
+            val value = if ('=' in tok) tok.substringAfter('=').trim() else "1"
+            if (ENV_KEY.matches(key)) vars[key] = value else rejected += tok
+        }
+        return ExtraEnv(vars, rejected)
     }
 
     /** Stage label -> ggml device for the stages that leave the engine's device. */

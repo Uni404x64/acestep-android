@@ -36,6 +36,8 @@ data class EngineSettings(
     val noBatchCfg: Boolean = false,
     /** Skip POST /lm and send the request straight to /synth (DiT only). No engine restart needed. */
     val skipLm: Boolean = false,
+    /** Debug: extra KEY=VALUE env vars for ace-server (GGML_* / ACE_* only), e.g. GGML_VK_DISABLE_FUSION=1. */
+    val extraEnv: String = "",
 )
 
 class AppSettings(context: Context) {
@@ -76,6 +78,7 @@ class AppSettings(context: Context) {
             lmOnCpu = prefs.getBoolean("lm_on_cpu", d.lmOnCpu),
             noBatchCfg = prefs.getBoolean("no_batch_cfg", d.noBatchCfg),
             skipLm = prefs.getBoolean("skip_lm", d.skipLm),
+            extraEnv = prefs.getString("extra_env", "") ?: "",
         )
     }
 
@@ -120,6 +123,7 @@ class AppSettings(context: Context) {
             .putBoolean("lm_on_cpu", s.lmOnCpu)
             .putBoolean("no_batch_cfg", s.noBatchCfg)
             .putBoolean("skip_lm", s.skipLm)
+            .putString("extra_env", s.extraEnv)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }
