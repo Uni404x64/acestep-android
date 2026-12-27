@@ -70,6 +70,16 @@ class TrackPlayer(private val context: Context) {
         p.play()
     }
 
+    /** Load a track paused, so the now-playing bar can offer it without auto-play. */
+    fun load(track: Track) = main.post {
+        if (_ui.value.track?.audio == track.audio) return@post
+        val p = ensure()
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(track.audio)))
+        p.prepare()
+        p.pause()
+        _ui.value = PlayerUi(track = track, durationMs = (track.seconds * 1000).toLong())
+    }
+
     fun toggle() = main.post {
         val p = player ?: return@post
         if (p.isPlaying) p.pause() else p.play()

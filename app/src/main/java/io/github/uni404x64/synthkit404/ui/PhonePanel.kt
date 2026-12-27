@@ -1,5 +1,7 @@
 package io.github.uni404x64.synthkit404.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -61,30 +63,23 @@ private val PHONE_TABS = listOf("📋" to "Setup", "📦" to "Models", "⚙" to 
  */
 @Composable
 fun PhonePanel() {
-    val p = LocalPalette.current
     var tab by rememberSaveable { mutableIntStateOf(PhoneNav.startTab) }
     Column(Modifier.fillMaxSize()) {
+        // Section switcher on top: the app's own tab bar is already at the bottom.
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PHONE_TABS.forEachIndexed { i, (icon, label) ->
+                Pill(label, tab == i, { tab = i; PhoneNav.startTab = i }, leading = icon)
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                PhoneNav.SETUP -> SetupTab(onGo = { tab = it })
+                PhoneNav.SETUP -> SetupTab(onGo = { tab = it; PhoneNav.startTab = it })
                 PhoneNav.MODELS -> ModelsScreen(PaddingValues(0.dp))
                 PhoneNav.ENGINE -> SettingsScreen(PaddingValues(0.dp), onOpenDiagnostics = { tab = PhoneNav.DIAG })
                 else -> DiagnosticsScreen(PaddingValues(0.dp), onBack = { tab = PhoneNav.ENGINE })
-            }
-        }
-        NavigationBar(containerColor = p.surface, tonalElevation = 0.dp) {
-            PHONE_TABS.forEachIndexed { i, (icon, label) ->
-                NavigationBarItem(
-                    selected = tab == i,
-                    onClick = { tab = i; PhoneNav.startTab = i },
-                    icon = { Text(icon, fontSize = 18.sp) },
-                    label = { Text(label, fontSize = 11.sp) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedTextColor = p.accent,
-                        unselectedTextColor = p.text2,
-                        indicatorColor = p.accent.copy(alpha = 0.16f),
-                    ),
-                )
             }
         }
     }

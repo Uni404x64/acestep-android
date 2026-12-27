@@ -1,6 +1,8 @@
 package io.github.uni404x64.synthkit404
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import io.github.uni404x64.synthkit404.data.AppSettings
 import io.github.uni404x64.synthkit404.data.CrashLog
 import io.github.uni404x64.synthkit404.data.LibraryStore
@@ -28,6 +30,11 @@ class SynthKitApp : Application() {
     lateinit var workspace: WorkspaceStore private set
     lateinit var library: LibraryStore private set
 
+    /** True while any activity is started (visible). The result notification only fires when false. */
+    @Volatile var inForeground = false
+        private set
+    private var startedActivities = 0
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -45,6 +52,18 @@ class SynthKitApp : Application() {
             workspace.migrate(ModelCatalog.isTurbo(ModelCatalog.ditInUse(s.ditModel, s.packId)))
         }
         CrashLog.context = { engine.tail(30) }
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(a: Activity) { startedActivities++; inForeground = true }
+            override fun onActivityStopped(a: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                inForeground = startedActivities > 0
+            }
+            override fun onActivityCreated(a: Activity, b: Bundle?) {}
+            override fun onActivityResumed(a: Activity) {}
+            override fun onActivityPaused(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) {}
+        })
     }
 
     companion object {

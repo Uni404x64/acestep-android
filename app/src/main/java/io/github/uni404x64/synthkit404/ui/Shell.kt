@@ -1,6 +1,23 @@
 package io.github.uni404x64.synthkit404.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -83,14 +100,26 @@ import kotlinx.coroutines.delay
 import kotlin.math.exp
 
 /**
- * One overlay at a time. [fromTop] says which edge it came from, so a swipe
- * back toward that edge closes it; [fullScreen] drops the panel margins.
+ * The four main screens, one per bottom-bar tab. [Nav.tab] is global so any
+ * screen (or a notification tap) can switch tabs.
+ */
+enum class Tab(val label: String, val icon: ImageVector) {
+    CREATE("Create", Icons.Rounded.AutoAwesome),
+    TUNE("Tune", Icons.Rounded.Tune),
+    LIBRARY("Library", Icons.Rounded.LibraryMusic),
+    PHONE("Phone", Icons.Rounded.PhoneAndroid),
+}
+
+object Nav {
+    var tab by mutableStateOf(Tab.CREATE)
+}
+
+/**
+ * Sheets that sit on top of a tab. [fromTop] says which edge it came from,
+ * so a swipe back toward that edge closes it; [fullScreen] drops the margins.
  */
 enum class Overlay(val title: String, val fromTop: Boolean, val fullScreen: Boolean = false) {
-    LIBRARY("🎵  Library", fromTop = true),
     CUSTOMIZE("🎨  Customize", fromTop = true),
-    SETTINGS("⚙  Generation", fromTop = false),
-    PHONE("📱  Phone Settings", fromTop = false, fullScreen = true),
     TAGS("🏷  Tags", fromTop = false),
     BYOB("🍺  Bring Your Own Bot", fromTop = false),
 }
@@ -115,9 +144,11 @@ val TRASH_TALK = listOf(
 )
 
 /**
- * The whole app: animated background, docked top/bottom bars with the four
- * corner buttons, the center workspace, and one overlay panel at a time.
- * Touch only: no hover or proximity mechanics anywhere.
+ * The whole app: animated background, a slim top bar (engine status + theme),
+ * the current tab, a now-playing bar and the bottom tab bar. Sheets (tags,
+ * BYOB, theme) open over the current tab. A finished track shows up as a
+ * result card at the top of Create and in the now-playing bar on every tab,
+ * so it can't be missed; nothing jumps to another screen on its own.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -134,58 +165,74 @@ fun Shell() {
         var overlay by rememberSaveable { mutableStateOf<Overlay?>(null) }
         val imeVisible = WindowInsets.isImeVisible
 
-        // Session count drives the Output badge, auto-open and trash talk.
+        // Completion is keyed on the newest finished job's id, not a count, so
+        // it fires once per track however the job list changes.
         val doneJobs = jobs.filter { it.state is GenState.Done }
         val doneCount = doneJobs.size
-        var seenDone by rememberSaveable { mutableIntStateOf(0) }
+        val latestDone = doneJobs.lastOrNull()
         var flash by remember { mutableStateOf<String?>(null) }
         var completeFlash by remember { mutableStateOf(false) }
-        LaunchedEffect(doneCount) {
-            if (doneCount > seenDone) {
-                LibraryNav.tab = 0
-                overlay = Overlay.LIBRARY
-                if (ui.autoPlay) {
-                    (doneJobs.last().state as? GenState.Done)?.let { st ->
-                        app.player.play(st.track)
-                        app.ui.update { it.copy(listenedTracks = it.listenedTracks + st.track.dir.name) }
-                    }
-                }
-                completeFlash = true
-                if (doneCount >= 5) flash = TRASH_TALK[(doneCount - 5).coerceAtMost(TRASH_TALK.size - 1)]
-                seenDone = doneCount
-                delay(1200)
-                completeFlash = false
-                delay(3800)
-                flash = null
+        LaunchedEffect(latestDone?.id) {
+            val job = latestDone ?: return@LaunchedEffect
+            // Results lives in the process, so a recreated screen doesn't replay it.
+            if (job.id == Results.latestId) return@LaunchedEffect
+            val st = job.state as GenState.Done
+            Results.announce(job.id)
+            LibraryNav.tab = 0   // Library opens on this session's renders, newest first
+            if (ui.autoPlay) {
+                app.player.play(st.track)
+                app.ui.update { it.copy(listenedTracks = it.listenedTracks + st.track.dir.name) }
+            } else if (!app.player.ui.value.playing) {
+                app.player.load(st.track)   // ready in the now-playing bar, not playing
             }
+            completeFlash = true
+            if (doneCount >= 5) flash = TRASH_TALK[(doneCount - 5).coerceAtMost(TRASH_TALK.size - 1)]
+            delay(1200)
+            completeFlash = false
+            delay(3800)
+            flash = null
         }
+        LaunchedEffect(Nav.tab) { if (Nav.tab == Tab.LIBRARY) Results.librarySeen() }
 
-        fun toggle(o: Overlay) { overlay = if (overlay == o) null else o }
-        BackHandler(enabled = overlay != null) { overlay = null }
+        BackHandler(enabled = overlay != null || Nav.tab != Tab.CREATE) {
+            if (overlay != null) overlay = null else Nav.tab = Tab.CREATE
+        }
+        val tabs = rememberSaveableStateHolder()
 
         Box(Modifier.fillMaxSize()) {
             AnimatedBackground(ui, palette, paused = generating)
 
             Column(Modifier.fillMaxSize().imePadding()) {
-                TopBar(overlay, ::toggle, badge = doneCount)
+                TopBar(
+                    engine = engine,
+                    backendLabel = settings.backend.label.substringBefore(" "),
+                    running = jobs.lastOrNull { it.state is GenState.Running }?.state as? GenState.Running,
+                    queued = jobs.count { it.state is GenState.Queued },
+                    themeOpen = overlay == Overlay.CUSTOMIZE,
+                    onTheme = { overlay = if (overlay == Overlay.CUSTOMIZE) null else Overlay.CUSTOMIZE },
+                )
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    WorkspaceCard(
-                        generating = generating,
-                        doneCount = doneCount,
-                        flash = flash,
-                        openOverlay = { overlay = it },
-                    )
+                    tabs.SaveableStateProvider(Nav.tab.name) {
+                        when (Nav.tab) {
+                            Tab.CREATE -> WorkspaceCard(
+                                generating = generating,
+                                doneCount = doneCount,
+                                flash = flash,
+                                openOverlay = { overlay = it },
+                            )
+                            Tab.TUNE -> SettingsPanel()
+                            Tab.LIBRARY -> HistoryPanel(onReapplied = { Nav.tab = Tab.CREATE })
+                            Tab.PHONE -> PhonePanel()
+                        }
+                    }
                 }
                 if (!imeVisible) {
-                    BottomBar(
-                        overlay = overlay,
-                        toggle = ::toggle,
-                        engine = engine,
-                        backendLabel = settings.backend.label.substringBefore(" "),
-                        running = jobs.lastOrNull { it.state is GenState.Running }?.state as? GenState.Running,
-                        queued = jobs.count { it.state is GenState.Queued },
-                        completeFlash = completeFlash,
+                    NowPlayingBar()
+                    ProgressHairline(
+                        jobs.lastOrNull { it.state is GenState.Running }?.state as? GenState.Running,
+                        completeFlash,
                     )
+                    TabBar(badge = Results.unseenInLibrary)
                 }
             }
 
@@ -200,76 +247,47 @@ fun Shell() {
 @Composable
 private fun OverlayContent(o: Overlay, open: (Overlay?) -> Unit) {
     when (o) {
-        Overlay.LIBRARY -> HistoryPanel(onReapplied = { open(null) })
         Overlay.CUSTOMIZE -> CustomizePanel()
-        Overlay.SETTINGS -> SettingsPanel()
-        Overlay.PHONE -> PhonePanel()
         Overlay.TAGS -> TagsSheet(onDone = { open(null) })
         Overlay.BYOB -> ByobSheet(onClose = { open(null) })
     }
 }
 
+/** Status dot, backend chip and what the engine is doing; theme button on the right. */
 @Composable
-private fun TopBar(overlay: Overlay?, toggle: (Overlay) -> Unit, badge: Int) {
-    val p = LocalPalette.current
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CornerButton("🎵", overlay == Overlay.LIBRARY, { toggle(Overlay.LIBRARY) }, badge = badge)
-        Text(
-            "SYNTHKIT 404",
-            modifier = Modifier.weight(1f),
-            color = p.accent,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 3.sp,
-            fontSize = 15.sp,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        CornerButton("🎨", overlay == Overlay.CUSTOMIZE, { toggle(Overlay.CUSTOMIZE) })
-    }
-}
-
-@Composable
-private fun BottomBar(
-    overlay: Overlay?,
-    toggle: (Overlay) -> Unit,
+private fun TopBar(
     engine: EngineState,
     backendLabel: String,
     running: GenState.Running?,
     queued: Int,
-    completeFlash: Boolean,
+    themeOpen: Boolean,
+    onTheme: () -> Unit,
 ) {
     val p = LocalPalette.current
-    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-        ProgressHairline(running, completeFlash)
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CornerButton("⚙", overlay == Overlay.SETTINGS, { toggle(Overlay.SETTINGS) })
-            Row(
-                Modifier.weight(1f).padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("SYNTHKIT 404", color = p.accent, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 val dot = when (engine) {
                     is EngineState.Ready -> p.green
                     is EngineState.Crashed, is EngineState.Failed -> p.red
                     EngineState.Starting -> p.yellow
                     EngineState.Stopped -> p.text3
                 }
-                Box(Modifier.size(9.dp).clip(CircleShape).background(dot))
-                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     backendLabel.uppercase(),
-                    color = p.accent, fontSize = 11.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                    color = p.accent, fontSize = 10.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(p.accent.copy(alpha = 0.12f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
                 val status = when {
                     running != null -> running.stage + if (queued > 0) " (+$queued)" else ""
                     engine is EngineState.Ready -> "Ready"
@@ -278,9 +296,48 @@ private fun BottomBar(
                     engine is EngineState.Failed -> engine.message
                     else -> "Idle"
                 }
-                Text(status, color = p.text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(status, color = p.text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            CornerButton("📱", overlay == Overlay.PHONE, { toggle(Overlay.PHONE) })
+        }
+        IconButton(onClick = onTheme) {
+            Icon(
+                Icons.Rounded.Palette, contentDescription = "Theme",
+                tint = if (themeOpen) p.accent else p.text2,
+            )
+        }
+    }
+}
+
+/** Bottom tab bar: real icons and labels, the Library tab carries a new-track badge. */
+@Composable
+private fun TabBar(badge: Int) {
+    val p = LocalPalette.current
+    NavigationBar(
+        containerColor = p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.92f)),
+        tonalElevation = 0.dp,
+    ) {
+        Tab.entries.forEach { t ->
+            NavigationBarItem(
+                selected = Nav.tab == t,
+                onClick = { Nav.tab = t },
+                icon = {
+                    BadgedBox(badge = {
+                        if (t == Tab.LIBRARY && badge > 0) {
+                            Badge(containerColor = p.accent, contentColor = if (p.light) Color.White else Color.Black) {
+                                Text(if (badge > 9) "9+" else badge.toString())
+                            }
+                        }
+                    }) { Icon(t.icon, contentDescription = t.label) }
+                },
+                label = { Text(t.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = p.accent,
+                    selectedTextColor = p.accent,
+                    unselectedIconColor = p.text2,
+                    unselectedTextColor = p.text2,
+                    indicatorColor = p.accent.copy(alpha = 0.18f),
+                ),
+            )
         }
     }
 }

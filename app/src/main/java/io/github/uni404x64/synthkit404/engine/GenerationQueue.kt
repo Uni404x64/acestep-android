@@ -269,7 +269,11 @@ class GenerationQueue(
             val latent = parts.firstOrNull { it.name == "latent" }
 
             val track = saveTrack(request, ace, stage1, audio, latent, job.backend, System.currentTimeMillis() - started)
-            setState(id, GenState.Done(track, System.currentTimeMillis() - started))
+            val took = System.currentTimeMillis() - started
+            setState(id, GenState.Done(track, took))
+            if (!io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground) {
+                ResultNotifier.trackReady(context, track, took)
+            }
         } catch (c: CancellationException) {
             setState(id, GenState.Cancelled)
             throw c

@@ -55,3 +55,27 @@ release. The app uses it for the hybrid route: DiT on the Hexagon NPU
 (`--device HTP0`), VAE on the Adreno via Vulkan. Stages hand each other host
 float buffers and the DiT is unloaded before the VAE loads, so the two
 devices never hold models at the same time.
+
+## 0005-vae-f32-weights-on-cpu.patch
+
+Speed, in `src/vae.h`. When the VAE stage runs on a CPU backend, its conv
+and transposed-conv weights are kept in F32 instead of F16 (about 320 MB
+instead of 160 MB). Every conv GEMM then runs F32 x F32, which with
+`patches/ggml/0001` goes through tinyBLAS instead of converting the im2col
+patches to F16 and taking ggml's row-by-row `vec_dot_f16`. GPU/NPU VAE
+backends keep F16. `ACE_VAE_WEIGHTS=f16|f32` forces either one (A/B on the
+phone via Engine → Debug). The load log says which: `conv weights f32`.
+
+Measured on a synthetic VAE (random weights, real graph, 64 latent frames,
+4 threads): x86 PC 79.5 → 57.5 ms/frame; under an ARMv8.6+i8mm emulator the
+same build did 2.8x less work. Output matches the F16 run at 72 dB SNR (the
+difference is F16 weight rounding). Real S25 speed still needs a phone run.
+
+## ggml/0001-llamafile-f32-only-on-arm.patch
+
+Applied inside the `ggml` submodule. Upstream switches llamafile (tinyBLAS)
+off on SVE / i8mm CPUs, and this build had `GGML_LLAMAFILE` off anyway. With
+`-DGGML_LLAMAFILE=ON` (build-android.sh) and this patch, ARM builds use
+tinyBLAS for F32 x F32 matmuls only; quantized and F16 matmuls keep the path
+they used before. Only F32 matmuls change (tinyBLAS, still F32 math), so the
+DiT and LM keep their numerics.

@@ -1,0 +1,45 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index ab91264..9c51955 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -43,8 +43,20 @@
+ #include <omp.h>
+ #endif
+ 
+-#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
+-#undef GGML_USE_LLAMAFILE
++// SynthKit 404 (native/patches/ggml/0001-llamafile-f32-only-on-arm.patch):
++// upstream turns llamafile off on SVE / i8mm CPUs because those quantized
++// dot products beat tinyBLAS. On ARM keep it, but for F32 x F32 only, so
++// F32-weight GEMMs (the CPU VAE convs) get tinyBLAS's register-blocked F32
++// kernel instead of the row-by-row vec_dot path, while quantized and F16
++// matmuls keep the path this build used before (llamafile was off).
++#if !defined(GGML_LLAMAFILE_F32_ONLY) && (defined(__aarch64__) || defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8))
++#define GGML_LLAMAFILE_F32_ONLY 1
++#endif
++
++#if defined(GGML_LLAMAFILE_F32_ONLY) && GGML_LLAMAFILE_F32_ONLY
++#define GGML_LLAMAFILE_TYPE_OK(t) ((t) == GGML_TYPE_F32)
++#else
++#define GGML_LLAMAFILE_TYPE_OK(t) (1)
+ #endif
+ 
+ #ifdef GGML_USE_LLAMAFILE
+@@ -1395,7 +1407,7 @@ void ggml_compute_forward_mul_mat(
+ 
+     const bool src1_cont = ggml_is_contiguous(src1);
+ 
+-    if (!params->use_ref && src1_cont) {
++    if (!params->use_ref && src1_cont && GGML_LLAMAFILE_TYPE_OK(src0->type)) {
+         for (int64_t i13 = 0; i13 < ne13; i13++)
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+@@ -1473,7 +1485,7 @@ UseGgmlGemm1:;
+     ggml_barrier(params->threadpool);
+ 
+ #if GGML_USE_LLAMAFILE
+-    if (!params->use_ref && src1->type != vec_dot_type) {
++    if (!params->use_ref && src1->type != vec_dot_type && GGML_LLAMAFILE_TYPE_OK(src0->type)) {
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 

@@ -65,6 +65,18 @@ for p in "$HERE"/patches/*.patch; do
     exit 1
   fi
 done
+# Patches to the ggml submodule inside acestep.cpp (native/patches/ggml/).
+for p in "$HERE"/patches/ggml/*.patch; do
+  if git -C "$SRC/ggml" apply --check "$p" 2>/dev/null; then
+    echo "[patch] applying ggml/$(basename "$p")"
+    git -C "$SRC/ggml" apply "$p"
+  elif git -C "$SRC/ggml" apply --reverse --check "$p" 2>/dev/null; then
+    echo "[patch] ggml/$(basename "$p") already applied"
+  else
+    echo "[patch] ggml/$(basename "$p") does not apply to this ggml; update it" >&2
+    exit 1
+  fi
+done
 shopt -u nullglob
 
 PAGE_FLAGS="-Wl,-z,max-page-size=16384"
@@ -84,6 +96,9 @@ ARGS=(
   -DGGML_CPU_ALL_VARIANTS=ON
   -DGGML_NATIVE=OFF
   -DGGML_OPENMP=OFF
+  # tinyBLAS for F32 GEMMs (the CPU VAE convs); patches/ggml/0001 keeps every
+  # other type on the path it used before.
+  -DGGML_LLAMAFILE=ON
 )
 BACKENDS="CPU"
 
@@ -163,7 +178,7 @@ done
   echo "ggml_sha=$(git -C "$SRC/ggml" rev-parse HEAD)"
   echo "android_api=$API"
   echo "backends=$BACKENDS"
-  echo "patches=$(cd "$HERE/patches" && ls *.patch 2>/dev/null | tr '\n' ' ')"
+  echo "patches=$(cd "$HERE/patches" && ls *.patch ggml/*.patch 2>/dev/null | tr '\n' ' ')"
 } > "$OUT/build-info.txt"
 
 echo "[build] done:"
