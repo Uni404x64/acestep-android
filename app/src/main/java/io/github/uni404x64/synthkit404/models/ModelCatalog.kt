@@ -11,28 +11,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-/** The four model roles ace-server needs, told apart by file name. */
-enum class ModelRole(val label: String) {
-    TEXT_ENCODER("Text encoder"),
-    LM("Language model"),
-    DIT("DiT (music)"),
-    VAE("VAE (audio decoder)");
-
-    companion object {
-        fun of(fileName: String): ModelRole? = when {
-            fileName.startsWith("Qwen3-Embedding") -> TEXT_ENCODER
-            fileName.startsWith("acestep-5Hz-lm") -> LM
-            fileName.startsWith("acestep-v15") -> DIT
-            fileName.startsWith("vae") -> VAE
-            else -> null
-        }
-    }
-}
-
-data class RemoteFile(val name: String, val size: Long, val sha256: String?) {
-    val role: ModelRole? get() = ModelRole.of(name)
-}
-
 data class ModelPack(val id: String, val label: String, val note: String, val files: List<String>)
 
 /**

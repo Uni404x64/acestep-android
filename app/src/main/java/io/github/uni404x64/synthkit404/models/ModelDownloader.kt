@@ -113,6 +113,9 @@ class ModelDownloader(private val context: Context, private val store: ModelStor
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    /** A file (or its .part) was deleted: drop its progress row. */
+    fun forget(name: String) = _state.update { it.copy(files = it.files - name.removeSuffix(".part")) }
+
     private fun setFile(name: String, st: DownloadState) =
         _state.update { it.copy(files = it.files + (name to st)) }
 

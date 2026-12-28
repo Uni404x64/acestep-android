@@ -1,5 +1,6 @@
 package io.github.uni404x64.synthkit404.ui
 
+import io.github.uni404x64.synthkit404.engine.NpuCheck
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.clickable
@@ -72,7 +73,8 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     val engine by app.engine.state.collectAsStateWithLifecycle()
     var batteryOk by remember { mutableStateOf(isIgnoringBattery(context)) }
-    // Hexagon shows up only when this APK carries the NPU backend.
+    // Every APK carries the NPU files; Hexagon is usable only where the probe found the NPU.
+    val npu = NpuCheck.state
     val selectable = remember {
         BASE_BACKENDS + listOfNotNull(Backend.HEXAGON.takeIf { EngineEnv.bundledModules(context, it).isNotEmpty() })
     }
@@ -90,6 +92,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     selectable.forEachIndexed { i, b ->
                         SegmentedButton(
                             selected = s.backend == b,
+                            enabled = b != Backend.HEXAGON || npu == NpuCheck.State.AVAILABLE || s.backend == b,
                             onClick = {
                                 // Picking the NPU applies the setup verified on the S25 (T14); every
                                 // field stays editable below, and the button there re-applies it.
@@ -98,6 +101,17 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                             shape = SegmentedButtonDefaults.itemShape(i, selectable.size),
                         ) { Text(b.label.substringBefore(" ")) }
                     }
+                }
+                if (selectable.contains(Backend.HEXAGON) && npu != NpuCheck.State.AVAILABLE) {
+                    Text(
+                        when (npu) {
+                            NpuCheck.State.CHECKING, NpuCheck.State.UNKNOWN -> "Checking for a Hexagon NPU..."
+                            else -> "Hexagon NPU isn't available on this phone (${NpuCheck.detail}). Diagnostics can re-check."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (s.backend == Backend.HEXAGON && npu == NpuCheck.State.UNAVAILABLE) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Text(
                     "CPU is the safe default. OpenCL (Adreno), Vulkan" +

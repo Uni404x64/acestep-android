@@ -12,7 +12,7 @@ enum class Backend(val id: String, val label: String, val libPrefix: String, val
     CPU("cpu", "CPU", "libggml-cpu", null),
     OPENCL("opencl", "OpenCL (Adreno)", "libggml-opencl", "GPUOpenCL"),
     VULKAN("vulkan", "Vulkan", "libggml-vulkan", "Vulkan0"),
-    HEXAGON("hexagon", "Hexagon NPU (HTP0)", "libggml-hexagon", "HTP0"), // only in the NPU build
+    HEXAGON("hexagon", "Hexagon NPU (HTP0)", "libggml-hexagon", "HTP0"), // offered only where NpuCheck finds the NPU
 }
 
 /** Where the audio decoder (VAE, and its encoder) runs. */

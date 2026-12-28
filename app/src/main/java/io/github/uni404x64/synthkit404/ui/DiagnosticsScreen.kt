@@ -70,6 +70,7 @@ fun DiagnosticsScreen(padding: PaddingValues, onBack: () -> Unit) {
                     running = true
                     scope.launch {
                         results = Backend.entries.map { BackendProbe.probe(context, it) }
+                        results.forEach { io.github.uni404x64.synthkit404.engine.NpuCheck.record(context, it) }
                         running = false
                     }
                 },

@@ -173,7 +173,7 @@ object ByobBanner {
 fun engineByobOptions(context: Context): EngineByob.Options {
     val app = SynthKitApp.instance
     val backends = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN) +
-        listOfNotNull(Backend.HEXAGON.takeIf { EngineEnv.bundledModules(context, it).isNotEmpty() })
+        listOfNotNull(Backend.HEXAGON.takeIf { io.github.uni404x64.synthkit404.engine.NpuCheck.available })
     val local = app.models.localModels()
     return EngineByob.Options(
         backends = backends,

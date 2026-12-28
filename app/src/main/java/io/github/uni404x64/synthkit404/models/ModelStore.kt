@@ -67,6 +67,20 @@ class ModelStore(private val context: Context, private val settings: AppSettings
             .map { LocalModel(it) }
             .sortedBy { it.name }
 
+    /** Every model file in the folder, finished or not: *.gguf plus half-done *.gguf.part downloads. */
+    fun allModelFiles(): List<File> =
+        dir().listFiles().orEmpty()
+            .filter { it.isFile && (it.name.endsWith(".gguf") || it.name.endsWith(".gguf.part")) }
+            .sortedBy { it.name }
+
+    /** Delete one model file from the model folder. Only plain files directly in it. */
+    fun delete(name: String): Boolean {
+        val f = File(dir(), name)
+        if (f.parentFile?.canonicalPath != dir().canonicalPath || !f.isFile) return false
+        if (!(name.endsWith(".gguf") || name.endsWith(".gguf.part"))) return false
+        return f.delete()
+    }
+
     fun has(name: String): Boolean = File(dir(), name).let { it.isFile && it.length() > 0 }
 
     /** Roles with no model present. ace-server needs all four for /lm + /synth. */

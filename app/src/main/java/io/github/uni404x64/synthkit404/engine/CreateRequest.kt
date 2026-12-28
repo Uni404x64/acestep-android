@@ -42,7 +42,12 @@ data class CreateRequest(
 ) {
     val usesSource: Boolean get() = sourcePath != null && taskType != "text2music"
 
-    fun toAceRequest(lmModel: String, ditModel: String, lmMode: String = "generate"): JsonObject = buildJsonObject {
+    /**
+     * [ditFile] is the DiT the server will actually load (the picked one, or
+     * the one it will fall back to), used only for the 2B sftturbo50 fix.
+     */
+    fun toAceRequest(lmModel: String, ditModel: String, lmMode: String = "generate", ditFile: String = ditModel): JsonObject = buildJsonObject {
+        val turboFix = io.github.uni404x64.synthkit404.models.ModelVariants.needsTurboSchedule(ditFile)
         put("caption", caption)
         put("lyrics", lyrics)
         // ace-server field names and auto conventions: request.h / request.cpp.
@@ -55,9 +60,11 @@ data class CreateRequest(
         if (timeSignature.isNotBlank()) put("timesignature", timeSignature.substringBefore('/').trim())
         if (vocalLanguage.isNotBlank()) put("vocal_language", vocalLanguage)
         put("seed", seed)
-        if (steps > 0) put("inference_steps", steps.coerceAtMost(100))
+        // The 2B sftturbo50 GGUF has no is_turbo flag, so on auto the server would
+        // run 50 steps at shift 1.0; send the turbo schedule it was made for.
+        if (steps > 0) put("inference_steps", steps.coerceAtMost(100)) else if (turboFix) put("inference_steps", 8)
         if (guidanceScale > 0f) put("guidance_scale", guidanceScale)
-        if (shift > 0f) put("shift", shift)
+        if (shift > 0f) put("shift", shift) else if (turboFix) put("shift", 3.0f)
         put("lm_cfg_scale", lmCfgScale)
         put("lm_temperature", lmTemperature)
         put("lm_top_p", lmTopP)

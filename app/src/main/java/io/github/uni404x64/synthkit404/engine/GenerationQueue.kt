@@ -227,14 +227,21 @@ class GenerationQueue(
             val ace = if (preset != null) {
                 // Keep the draft or saved Stage 1 as-is; only the seed and
                 // the models picked right now are set.
+                val dit = effectiveDit(s)
+                fun auto(k: String) = (preset[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()?.let { it <= 0.0 } ?: true
                 JsonObject(
                     preset + buildJsonObject {
                         put("seed", request.seed)
-                        if (s.ditModel.isNotBlank()) put("synth_model", s.ditModel)
+                        if (dit.isNotBlank()) put("synth_model", dit)
+                        // Same 2B sftturbo50 fix as toAceRequest, for saved Stage 1s on auto.
+                        if (io.github.uni404x64.synthkit404.models.ModelVariants.needsTurboSchedule(dit)) {
+                            if (auto("inference_steps")) put("inference_steps", 8)
+                            if (auto("shift")) put("shift", 3.0f)
+                        }
                     },
                 )
             } else {
-                request.toAceRequest(s.lmModel, s.ditModel)
+                request.toAceRequest(s.lmModel, effectiveDit(s))
             }
 
             val stage1: JsonObject?
@@ -423,6 +430,23 @@ class GenerationQueue(
                 JobStatus.UNKNOWN -> throw EngineHttpException(500, "Unknown job status")
                 JobStatus.RUNNING -> delay(500)
             }
+        }
+    }
+
+    /**
+     * The DiT to ask ace-server for (sent as synth_model, so it is the one it loads):
+     * the picked file, else the pack's DiT if
+     * it's on disk, else the only DiT there. Blank when it can't be told.
+     */
+    private fun effectiveDit(s: io.github.uni404x64.synthkit404.data.EngineSettings): String {
+        if (s.ditModel.isNotBlank()) return s.ditModel
+        val local = io.github.uni404x64.synthkit404.SynthKitApp.instance.models.localModels()
+            .filter { it.role == io.github.uni404x64.synthkit404.models.ModelRole.DIT }.map { it.name }
+        val pack = io.github.uni404x64.synthkit404.models.ModelCatalog.ditInUse("", s.packId)
+        return when {
+            pack in local -> pack
+            local.size == 1 -> local.first()
+            else -> ""
         }
     }
 

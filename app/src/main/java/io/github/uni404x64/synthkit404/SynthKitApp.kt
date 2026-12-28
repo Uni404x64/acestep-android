@@ -52,6 +52,8 @@ class SynthKitApp : Application() {
             workspace.migrate(ModelCatalog.isTurbo(ModelCatalog.ditInUse(s.ditModel, s.packId)))
         }
         CrashLog.context = { engine.tail(30) }
+        // One APK for every phone: find out once per version whether this one has a usable Hexagon NPU.
+        io.github.uni404x64.synthkit404.engine.NpuCheck.ensure(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) { startedActivities++; inForeground = true }
             override fun onActivityStopped(a: Activity) {

@@ -1,6 +1,27 @@
 package io.github.uni404x64.synthkit404.ui
 
 import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import io.github.uni404x64.synthkit404.engine.EngineState
+import io.github.uni404x64.synthkit404.engine.GenState
+import io.github.uni404x64.synthkit404.engine.NpuCheck
+import io.github.uni404x64.synthkit404.models.DeviceInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -45,6 +66,7 @@ import io.github.uni404x64.synthkit404.SynthKitApp
 import io.github.uni404x64.synthkit404.data.CrashLog
 import io.github.uni404x64.synthkit404.models.DownloadState
 import io.github.uni404x64.synthkit404.models.ModelCatalog
+import io.github.uni404x64.synthkit404.models.ModelVariants
 import io.github.uni404x64.synthkit404.models.ModelRole
 import io.github.uni404x64.synthkit404.models.ModelStore
 import io.github.uni404x64.synthkit404.models.RemoteFile
@@ -62,6 +84,13 @@ fun ModelsScreen(padding: PaddingValues) {
     var refresh by remember { mutableIntStateOf(0) } // bump to re-read local state
     var showAll by remember { mutableStateOf(false) }
     var pickedPath by remember { mutableStateOf<String?>(null) }
+    var showBf16 by rememberSaveable { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<java.io.File?>(null) }
+    val scope = rememberCoroutineScope()
+    val jobs by app.queue.jobs.collectAsStateWithLifecycle()
+    val busy = jobs.any { it.state is GenState.Running || it.state is GenState.Queued }
+    val npuState = NpuCheck.state
+    val device = remember(npuState) { runCatching { DeviceInfo.read(context, NpuCheck.available) }.getOrNull() }
 
     LaunchedEffect(Unit) {
         runCatching { ModelCatalog.remoteFiles() }
@@ -127,6 +156,18 @@ fun ModelsScreen(padding: PaddingValues) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+
+        device?.let { d ->
+            item {
+                Text(
+                    d.pill,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
 
         item {
             Panel("Model folder") {
@@ -240,33 +281,203 @@ fun ModelsScreen(padding: PaddingValues) {
         }
 
         item {
-            val npuDit = ModelCatalog.NPU_DIT
-            val rf = remote?.firstOrNull { it.name == npuDit }
-            Panel("NPU-friendly DiT (Q8_0)") {
-                Text(
-                    "For the Hexagon NPU: ${npuDit.removeSuffix(".gguf")}. Q8_0 is the NPU's native format. " +
-                        "The repo has no Q4_0 DiT. Bigger than the default Q5_K_M (2.5 vs 1.7 GB), so it needs more RAM.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (rf != null) {
-                    FileRow(rf, rf.name in localNames, dl.files[rf.name], onGet = { app.downloader.start(listOf(rf)) })
+            CatalogPanel(remote, local.associate { it.name to it.size }, dl, device, showBf16, onBf16 = { showBf16 = it }, usable = usable)
+        }
+
+        item {
+            Panel("On this phone") {
+                val files = remember(refresh, dl, settings.sharedModelDir) { app.models.allModelFiles() }
+                if (files.isEmpty()) Text("No model files yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (busy) {
+                    Text("Deleting is off while a render runs.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (npuDit in localNames && settings.ditModel != npuDit) {
-                    TextButton(onClick = { app.settings.update { it.copy(ditModel = npuDit) } }) { Text("Use it as the DiT") }
+                files.forEach { f ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(f.name.removeSuffix(".part"), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                formatBytes(f.length()) + if (f.name.endsWith(".part")) " · unfinished download" else
+                                    (if (f.name == settings.ditModel || f.name == settings.lmModel) " · selected" else ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { pendingDelete = f }, enabled = !busy) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete ${f.name}",
+                                tint = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
         }
 
-        item {
-            Panel("All files in the repo") {
-                TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Hide" else "Show ${remote?.size ?: 0} files") }
-                if (showAll) {
-                    remote.orEmpty().forEach { f ->
-                        FileRow(f, f.name in localNames, dl.files[f.name], onGet = {
-                            app.downloader.start(listOf(f))
-                        })
+        remote?.let { live ->
+            val other = ModelVariants.unlisted(live)
+            if (other.isNotEmpty()) item {
+                Panel("Other files in the repo") {
+                    TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Hide" else "Show ${other.size} files") }
+                    if (showAll) other.forEach { f ->
+                        FileRow(f, f.name in localNames, dl.files[f.name], onGet = { app.downloader.start(listOf(f)) })
                     }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { f ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete this model?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(f.name, style = MaterialTheme.typography.bodyMedium)
+                    Text("Frees ${formatBytes(f.length())}.", style = MaterialTheme.typography.bodySmall)
+                    if (f.name == settings.ditModel || f.name == settings.lmModel) {
+                        Text("It's selected now; that slot goes back to auto.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = f
+                    pendingDelete = null
+                    scope.launch { deleteModel(context, target.name) { refresh++ } }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * Delete one model file: refused while a render runs; a running but idle
+ * engine is stopped first (it may hold the file open); a slot that pointed
+ * at the file goes back to auto.
+ */
+private suspend fun deleteModel(context: android.content.Context, name: String, done: () -> Unit) {
+    val app = SynthKitApp.instance
+    val jobs = app.queue.jobs.value
+    if (jobs.any { it.state is GenState.Running || it.state is GenState.Queued }) {
+        Toast.makeText(context, "A render is running. Delete it after the render.", Toast.LENGTH_LONG).show(); return
+    }
+    val dl = app.downloader.state.value
+    if (dl.running && dl.files[name.removeSuffix(".part")].let { it is DownloadState.Running || it is DownloadState.Queued }) {
+        Toast.makeText(context, "Pause the download first.", Toast.LENGTH_LONG).show(); return
+    }
+    if (app.engine.state.value !is EngineState.Stopped) app.engine.kill()
+    val ok = withContext(Dispatchers.IO) { app.models.delete(name) }
+    if (ok) {
+        app.downloader.forget(name)
+        app.settings.update {
+            it.copy(
+                ditModel = if (it.ditModel == name) "" else it.ditModel,
+                lmModel = if (it.lmModel == name) "" else it.lmModel,
+            )
+        }
+        app.engine.note("Deleted model $name")
+    }
+    Toast.makeText(context, if (ok) "Deleted ${name.removeSuffix(".part")}" else "Couldn't delete $name", Toast.LENGTH_SHORT).show()
+    done()
+}
+
+/**
+ * The whole MIT GGUF repo as variant chips + quant pills per group. Quants
+ * come from the live file list, so a quant the repo doesn't have is never
+ * offered; offline, the built-in list shows but nothing can download.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CatalogPanel(
+    remote: List<RemoteFile>?, localSizes: Map<String, Long>, dl: io.github.uni404x64.synthkit404.models.DownloaderState,
+    device: DeviceInfo?, showBf16: Boolean, onBf16: (Boolean) -> Unit, usable: Boolean,
+) {
+    val app = SynthKitApp.instance
+    val localNames = localSizes.keys
+    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val ram = device?.ramGb ?: 0
+    val recommended = remember(ram) { if (ram > 0) ModelVariants.recommended(ram) else emptySet() }
+    Panel("Model catalog") {
+        Text(
+            "Every model in Serveurperso/ACE-Step-1.5-GGUF (MIT). ★ = recommended for this phone. " +
+                "The engine loads one model at a time, so the size that matters is the biggest single file.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (remote == null) {
+            Text("Offline: showing the built-in list; downloads need a connection.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Row(Modifier.fillMaxWidth().clickable { onBf16(!showBf16) }, verticalAlignment = Alignment.CenterVertically) {
+            Text("Show BF16 (desktop / high-RAM)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = showBf16, onCheckedChange = onBf16)
+        }
+        ModelVariants.Group.entries.forEach { group ->
+            var more by rememberSaveable(group) { mutableStateOf(false) }
+            val all = ModelVariants.VARIANTS.filter { it.group == group }
+            val shown = all.filter { !it.more || more }
+            fun files(v: ModelVariants.Variant) = ModelVariants.quants(v, remote)
+                .filter { showBf16 || !ModelVariants.isFullPrecision(it) || v.base == "vae" }
+                .map { ModelVariants.fileName(v.base, it) }
+            val start = shown.firstOrNull { v -> files(v).any { it in recommended || it in localNames } } ?: shown.first()
+            var picked by rememberSaveable(group) { mutableStateOf(start.base) }
+            val v = shown.firstOrNull { it.base == picked } ?: shown.first()
+            Spacer(Modifier.height(6.dp))
+            Text(group.label, style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                shown.forEach { x ->
+                    val star = files(x).any { it in recommended }
+                    FilterChip(selected = x.base == v.base, onClick = { picked = x.base },
+                        label = { Text(x.label + if (star) " ★" else "") })
+                }
+                if (all.any { it.more }) {
+                    TextButton(onClick = { more = !more }) { Text(if (more) "Fewer" else "More variants") }
+                }
+            }
+            val names = files(v)
+            if (names.isEmpty()) Text("No files for this variant in the repo.", style = MaterialTheme.typography.bodySmall)
+            names.forEach { name ->
+                val rf = remote?.firstOrNull { it.name == name }
+                val quant = ModelVariants.split(name)?.second ?: name
+                val present = name in localNames
+                val st = dl.files[name]
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(quant + (if (name in recommended) "  ★ Recommended" else ""), style = MaterialTheme.typography.bodyMedium,
+                            color = if (name in recommended) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                        val size = rf?.size ?: 0L
+                        val status = when {
+                            present -> "Ready · " + formatBytes(localSizes[name] ?: size)
+                            st is DownloadState.Running -> "${formatBytes(st.done)} of ${formatBytes(st.total)}"
+                            st is DownloadState.Verifying -> "Checking SHA-256..."
+                            st is DownloadState.Paused -> "Paused at ${formatBytes(st.done)}"
+                            st is DownloadState.Failed -> "Failed: ${st.message}"
+                            st is DownloadState.Queued -> "Queued"
+                            size > 0 -> formatBytes(size)
+                            else -> ""
+                        }
+                        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (size > 0 && ModelVariants.tightForRam(size, ram)) {
+                            Text("May be tight for your RAM", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE0A030))
+                        }
+                    }
+                    when {
+                        present && group.role != null -> {
+                            val inUse = if (group.role == ModelRole.LM) settings.lmModel == name else settings.ditModel == name
+                            TextButton(onClick = {
+                                app.settings.update {
+                                    if (group.role == ModelRole.LM) it.copy(lmModel = if (inUse) "" else name)
+                                    else it.copy(ditModel = if (inUse) "" else name)
+                                }
+                            }) { Text(if (inUse) "In use" else "Use") }
+                        }
+                        present -> Text("Ready", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                        rf != null && st !is DownloadState.Running && st !is DownloadState.Queued ->
+                            TextButton(onClick = { app.downloader.start(listOf(rf)) }, enabled = usable && !dl.running) { Text("Get") }
+                    }
+                }
+                if (st is DownloadState.Running) {
+                    LinearProgressIndicator(progress = { st.fraction }, modifier = Modifier.fillMaxWidth())
                 }
             }
         }

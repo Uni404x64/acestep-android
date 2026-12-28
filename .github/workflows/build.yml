@@ -109,13 +109,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Hexagon NPU backend, non-blocking: if it fails, the APK still ships
-  # CPU + OpenCL + Vulkan. Runs in Qualcomm's Snapdragon toolchain image
+  # Hexagon NPU backend. Required: the one APK always carries it, so if this
+  # job fails the APK job and the release fail too. Runs in Qualcomm's Snapdragon toolchain image
   # (pinned to the digest upstream llama.cpp's ggml-hexagon/toolchain.json uses).
   build-hexagon:
     name: build-hexagon
     runs-on: ubuntu-24.04
-    continue-on-error: true
     container:
       image: ghcr.io/snapdragon-toolchain/arm64-android:v0.8@sha256:e39e5e9c0957550a92c0de756b7556d81196c7c7f7328ed80de252bfb4878adf
       options: --user root
@@ -182,7 +181,7 @@ jobs:
   build-apk:
     name: build-apk
     needs: [build-native, build-hexagon]
-    if: ${{ !cancelled() && needs.build-native.result == 'success' }}
+    if: ${{ !cancelled() && needs.build-native.result == 'success' && needs.build-hexagon.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -197,33 +196,27 @@ jobs:
 
       - name: Fetch Hexagon libs
         id: hexdl
-        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: native-hexagon
           path: hexagon-out
 
-      # Two APKs from one build, same applicationId and signature:
-      #  - main (MIT): CPU + OpenCL + Vulkan, the public release;
-      #  - NPU: main + the Hexagon backend, which carries Qualcomm Hexagon SDK
-      #    material (not MIT), published as a separate prerelease.
-      - name: Place libs in jniLibs (main APK, no Hexagon)
+      # One APK: CPU + OpenCL + Vulkan + the Hexagon NPU backend. The app
+      # offers Hexagon only where its runtime probe finds the NPU.
+      - name: Place libs in jniLibs
         id: native
         run: |
           set -euo pipefail
           dest=app/src/main/jniLibs/arm64-v8a
           mkdir -p "$dest"
           cp native-out/*.so "$dest/"
+          [ -f hexagon-out/libggml-hexagon.so ] || { echo "::error::Hexagon build missing; refusing to build an APK without NPU support"; exit 1; }
+          # The Hexagon files, plus its newer (backward compatible) libc++_shared.
+          cp hexagon-out/libggml-hexagon.so hexagon-out/libggml-htp-v*.so hexagon-out/libc++_shared.so "$dest/"
           ls -la "$dest"
           bash .github/scripts/check-needed.sh "$dest"
           backends=$(sed -n 's/^backends=//p' native-out/build-info.txt)
-          if [ -f hexagon-out/libggml-hexagon.so ]; then
-            echo "npu=1" >> "$GITHUB_OUTPUT"
-            echo "htp=$(sed -n 's/^htp=//p' hexagon-out/build-info-hexagon.txt | xargs | tr ' ' ',')" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Hexagon build not available; no NPU APK this run"
-            echo "npu=0" >> "$GITHUB_OUTPUT"
-          fi
+          echo "htp=$(sed -n 's/^htp=//p' hexagon-out/build-info-hexagon.txt | xargs | tr ' ' ',')" >> "$GITHUB_OUTPUT"
           ace_sha=$(sed -n 's/^acestep_sha=//p' native-out/build-info.txt)
           echo "backends=$backends" >> "$GITHUB_OUTPUT"
           echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
@@ -281,30 +274,11 @@ jobs:
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
-          if unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-hexagon.so'; then
-            echo "::error::the main APK must not carry the Hexagon backend"; exit 1
-          fi
-          bash .github/scripts/stage-apk.sh "$apk" "synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a.apk" "APK (main, MIT)"
-
-      - name: NPU APK (main + Hexagon backend)
-        id: npu
-        if: steps.native.outputs.npu == '1'
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          dest=app/src/main/jniLibs/arm64-v8a
-          # Only the Hexagon files, plus its newer (backward compatible) libc++_shared.
-          cp hexagon-out/libggml-hexagon.so hexagon-out/libggml-htp-v*.so hexagon-out/libc++_shared.so "$dest/"
-          bash .github/scripts/check-needed.sh "$dest"
-          gradle --no-daemon :app:assembleRelease
-          apk=app/build/outputs/apk/release/app-release.apk
-          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-hexagon.so' \
-            || { echo "::error::NPU APK is missing libggml-hexagon.so"; exit 1; }
-          bash .github/scripts/stage-apk.sh "$apk" "synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a-npu.apk" "NPU APK (main + Hexagon, not MIT)"
+          for f in libggml-hexagon.so libace_server.so; do
+            unzip -l "$apk" | grep -q "lib/arm64-v8a/$f" || { echo "::error::APK is missing $f"; exit 1; }
+          done
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-htp-v' || { echo "::error::APK has no HTP kernels"; exit 1; }
+          bash .github/scripts/stage-apk.sh "$apk" "synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a.apk" "APK"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -325,21 +299,12 @@ jobs:
           - Signing: ${SIGNING}
           - arm64-v8a, Android 10+ (API 29)
 
-          This APK is MIT-licensed throughout (see THIRD_PARTY_NOTICES.md). The Hexagon NPU build is a separate prerelease, \`npu-v0.1.${GITHUB_RUN_NUMBER}\`.
+          - Hexagon NPU kernels: HTP ${{ steps.native.outputs.htp }}, offered only on phones where the app's probe finds the NPU
+
+          One APK for every phone. SynthKit 404's own code is MIT. The APK also bundles the Qualcomm Hexagon NPU runtime pieces (\`libggml-hexagon.so\`, \`libggml-htp-v*.so\`), built with the Qualcomm Hexagon SDK and not covered by the MIT license; see THIRD_PARTY_NOTICES.md.
           EOF
-          cat > dist/notes-npu.md <<EOF
-          **Build #${GITHUB_RUN_NUMBER}, NPU build**
-
-          Same app as [v0.1.${GITHUB_RUN_NUMBER}](${{ github.server_url }}/${{ github.repository }}/releases/tag/v0.1.${GITHUB_RUN_NUMBER}) plus the Hexagon NPU backend (HTP ${{ steps.native.outputs.htp }}). Same applicationId and signature, so it installs over the main APK and back.
-
-          The Hexagon backend is built with the Qualcomm Hexagon SDK and links Qualcomm runtime pieces that are not covered by this repo's MIT license. Kept out of the main release for that reason.
-
-          - APK SHA-256: \`${{ steps.npu.outputs.sha }}\`
-          - acestep.cpp: \`${{ steps.native.outputs.ace_short }}\`
-          - Signing: ${SIGNING}
-          EOF
-          sed -i 's/^          //' dist/notes.md dist/notes-npu.md
-          cat dist/notes.md dist/notes-npu.md
+          sed -i 's/^          //' dist/notes.md
+          cat dist/notes.md
 
       - name: GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -354,17 +319,3 @@ jobs:
           files: |
             dist/${{ steps.apk.outputs.name }}
             dist/${{ steps.apk.outputs.name }}.sha256
-
-      - name: GitHub prerelease (NPU build)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native.outputs.npu == '1'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: npu-v0.1.${{ github.run_number }}
-          name: SynthKit 404 v0.1.${{ github.run_number }} (NPU build)
-          target_commitish: ${{ github.sha }}
-          prerelease: true
-          make_latest: false
-          body_path: dist/notes-npu.md
-          files: |
-            dist/${{ steps.npu.outputs.name }}
-            dist/${{ steps.npu.outputs.name }}.sha256
