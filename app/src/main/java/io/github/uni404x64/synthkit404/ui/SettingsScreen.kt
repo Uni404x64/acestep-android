@@ -286,6 +286,9 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                 }
             }
         }
+
+        // Tucked at the very bottom on purpose: a testing tool, not an everyday setting.
+        item { AdvancedByobPanel() }
     }
 }
 
