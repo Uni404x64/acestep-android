@@ -19,11 +19,14 @@ import kotlin.math.max
 object Peaks {
     const val BUCKETS = 160
 
-    suspend fun load(audio: File): FloatArray? = withContext(Dispatchers.IO) {
-        val cache = File(audio.parentFile, "peaks.txt")
+    /** Peaks for the player sheet's bigger waveform. */
+    const val HI_RES = 480
+
+    suspend fun load(audio: File, buckets: Int = BUCKETS): FloatArray? = withContext(Dispatchers.IO) {
+        val cache = File(audio.parentFile, if (buckets == BUCKETS) "peaks.txt" else "peaks-$buckets.txt")
         cache.takeIf { it.exists() }?.readText()?.split(',')?.mapNotNull { it.toFloatOrNull() }
-            ?.takeIf { it.size == BUCKETS }?.let { return@withContext it.toFloatArray() }
-        val peaks = runCatching { decode(audio, BUCKETS) }.getOrNull() ?: return@withContext null
+            ?.takeIf { it.size == buckets }?.let { return@withContext it.toFloatArray() }
+        val peaks = runCatching { decode(audio, buckets) }.getOrNull() ?: return@withContext null
         runCatching { cache.writeText(peaks.joinToString(",") { "%.3f".format(java.util.Locale.ROOT, it) }) }
         peaks
     }

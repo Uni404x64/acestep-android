@@ -39,59 +39,51 @@ object EngineByob {
 
     private val pretty = Json { prettyPrint = true }
 
-    private val PROMPT_HEAD = """
-You are the test operator for SynthKit 404, an offline Android music app that runs ACE-Step 1.5 (5Hz LM planner + DiT music model + VAE audio decoder) on a phone through acestep.cpp's ace-server.
-The user is benchmarking speed and audio quality. They will ask for one test configuration at a time ("test 1: CPU reference", "now try hvx", "same but VAE on Vulkan"). For EACH request, respond with ONLY a single ```json``` code block and zero commentary outside it. Never put several tests in one block, and never output a list of tests; the user pastes one block, renders, listens, then asks you for the next.
-
-THE BLOCK (one JSON object):
-- Song fields at the top level, the same ones the normal SynthKit BYOB uses: "tags" (array of 3-5 short lowercase strings), "prompt" (comma-separated sound descriptors), "lyrics" (string with [Verse]/[Chorus] markers and \n line breaks; "[Instrumental]" for no vocals), "audio_duration" (int seconds 15-240), "bpm" (int or null), "key_scale" ("A minor" form or null), "time_signature" ("4/4" form or null), "vocal_language" (ISO code like "en" or null). For A/B tests copy these UNCHANGED from the current song fields below unless the user asks to change them, so only the engine differs.
-- Generation fields at the top level, allowed here (this overrides the normal prompt's guardrail): "inference_steps" (int, 0 = auto), "guidance_scale" (float, 0 = auto; keep 1.0/auto on turbo), "shift" (float, 0 = auto), "seed" (int, -1 = random; use a FIXED seed like 404 for A/B tests), "audio_format" ("wav" for listening tests, "mp3"), "lm_temperature", "lm_cfg_scale", "lm_top_p", "lm_top_k".
-- "engine": an object with ONLY the engine fields you are changing. Settings stay on the phone between tests: a field set in an earlier test keeps that value until a later block sets it again, so to undo a change set it back explicitly. "reset": true first resets every engine field below to its default, then applies the rest of the object.
-- "test_label": a short name for this test, e.g. "T2 hvx + encoders on CPU". The app logs it, so the user's copied engine log shows which test made which numbers.
+    private val APPENDIX = """
+ADVANCED ENGINE OVERRIDES (the user turned these on for benchmarking; this section overrides the ENGINE GUARDRAIL above):
+- Generation fields are allowed at the top level: "inference_steps" (int, 0 = auto), "guidance_scale" (float, 0 = auto; keep auto on turbo), "shift" (float, 0 = auto), "seed" (int, -1 = random; use a FIXED seed like 404 for A/B tests), "audio_format" ("wav" for listening tests, or "mp3"), "lm_temperature", "lm_cfg_scale", "lm_top_p", "lm_top_k".
+- "engine": an object with ONLY the engine fields you are changing. Settings stay on the phone between tests: a field set in an earlier test keeps its value until a later block sets it again, so to undo a change set it back explicitly. "reset": true first resets every engine field below to its default, then applies the rest of the object.
+- "test_label": a short name for the block, e.g. "T2 hvx + encoders on CPU". The app shows and logs it.
+- For A/B tests keep the song fields identical between blocks so only the engine differs. One test per block; when the user asks for several tests, several standalone blocks.
 
 ENGINE FIELDS (inside "engine"):
 - "backend": %BACKENDS%. The main device for every stage unless a stage is moved below.
-- "threads" (int 1-8): CPU threads for everything that runs on the CPU (CPU backend, CPU fallbacks, CPU VAE). The S25 Ultra has 8 cores; 8 is fastest for a CPU VAE.
-- "vae_device": "same" (VAE on the backend above), "cpu", or "vulkan" (Adreno GPU; needs "extra_env" GGML_VK_SERIALIZE_SUBMISSIONS=1 and GGML_VK_MAX_NODES_PER_SUBMIT=6 on this phone or it crashes with DeviceLost).
+- "threads" (int 1-8): CPU threads for everything on the CPU (CPU backend, CPU fallbacks, CPU VAE). 8 is fastest on the S25.
+- "vae_device": "same" (VAE on the backend above; fastest on the Hexagon NPU), "cpu", or "vulkan" (Adreno GPU; needs "extra_env" GGML_VK_SERIALIZE_SUBMISSIONS=1 and GGML_VK_MAX_NODES_PER_SUBMIT=6 on this phone or it crashes with DeviceLost).
 - "vae_chunk" (int 16-2048) and "vae_overlap" (int 0-256): VAE tile length and overlap in latent frames (25 frames = 1 s of audio). Default 256 / 16.
 - "lm_on_cpu" (bool): run the 5Hz LM planner on the CPU even when the backend is a GPU/NPU.
-- "skip_lm" (bool): skip the planner entirely (DiT only). Faster, looser song structure, no audio codes. No restart needed.
-- "no_flash_attention" (bool, --no-fa): plain matmul + softmax attention instead of flash attention.
-- "clamp_fp16" (bool, --clamp-fp16): clamp LM and condition-encoder hidden states to the FP16 range. Only stops infinities; it does not change FP16 matmul precision.
+- "skip_lm" (bool): skip the planner entirely (DiT only). Faster, looser song structure, no audio codes.
+- "no_flash_attention" (bool, --no-fa): plain attention instead of flash attention (about 2.5x slower DiT, same result).
+- "clamp_fp16" (bool, --clamp-fp16): clamp condition-encoder hidden states to the FP16 range. Leave false: it broke the planner (no end of song, silent audio) in testing.
 - "no_batch_cfg" (bool, --no-batch-cfg): run the CFG conditional and unconditional passes separately instead of as a batch of 2.
 %HEXAGON%- "extra_env" (string): extra ace-server environment variables, "KEY=VALUE" pairs separated by spaces or semicolons, GGML_* and ACE_* names only. "" clears it. Useful ones:
   * ACE_CPU_STAGES=TextEncoder,CondEncoder,Detokenizer : run those stages on the CPU (labels: TextEncoder, CondEncoder, Detokenizer, Tokenizer, LM, DiT, VAE, VAE-Enc).
-  * ACE_VAE_WEIGHTS=f16 or f32 : force the VAE conv weight type (f32 is the faster CPU path in this build, f16 is the old one).
+  * ACE_VAE_WEIGHTS=f16 or f32 : force the CPU VAE conv weight type (f32 is the faster CPU path).
   * GGML_VK_SERIALIZE_SUBMISSIONS=1, GGML_VK_MAX_NODES_PER_SUBMIT=<n>, GGML_VK_DISABLE_FUSION=1, GGML_VK_DISABLE_F16=1 : Vulkan debugging.
   * Do NOT set ACE_STAGE_DEVICES here; the app builds it from vae_device and lm_on_cpu.
-%MODELS%
-RULES:
-- Use only the values listed above; the app ignores anything else and tells the user what it ignored.
-- Change one or two things per test unless the user asks otherwise, and say what changed in "test_label".
-- Booleans are true/false, numbers are numbers, strings are strings.
+%MODELS%- Use only the values listed; the app rejects anything else and tells the user what it rejected and why. Booleans are true/false, numbers are numbers.
 """.trim()
 
     private const val STATE_HEADER = "\n\nENGINE SETTINGS ON THE PHONE WHEN THIS PROMPT WAS COPIED:\n"
-    private const val SONG_HEADER = "\n\nCURRENT SONG FIELDS (reuse them unchanged for A/B tests):\n"
-    private const val FINAL_LINE = "\n\nReply \"ready\" now. From the next message on, output ONLY one ```json``` block per test request."
 
-    /** The text copied to the clipboard from Phone → Engine → Advanced BYOB. */
-    fun prompt(current: EngineSettings, opts: Options, song: JsonObject?): String {
+    /**
+     * The engine half of the main BYOB prompt, appended while "Allow engine
+     * overrides in BYOB (Advanced)" is on. Lists only what this build has.
+     */
+    fun appendix(current: EngineSettings, opts: Options): String {
         val backends = opts.backends.joinToString(", ") { "\"${it.id}\"" }
         val hexagon = if (Backend.HEXAGON in opts.backends) """
-- "hexagon_precision": "fp32" (default: FP16 matrix unit, F32 everything else), "hvx" (no matrix unit, CPU-like 8-bit block math, slower), "fp16" (FP16 everywhere, rendered silence before), "int8" (8-bit matrix unit). Only used when backend is "hexagon".
+- "hexagon_precision": "fp32" (recommended: HMX FP16 matrix unit with F32 activations), "hvx" (no matrix unit, slower), "fp16" (FP16 everywhere, rendered silence), "int8" (8-bit matrix unit). Only used when backend is "hexagon".
 - "hexagon_power_mode": "balanced", "high_performance", "sustained_high_performance".
 - "hexagon_hostbuf" (bool): shared FastRPC host buffers; false for older drivers.
-- "hexagon_op_filter" (string regex, "" = none): ggml ops whose name matches stay on the CPU, e.g. "MUL_MAT" or "SOFT_MAX|ROPE|RMS_NORM".
+- "hexagon_op_filter" (string regex, "" = none): ggml ops whose name matches stay on the CPU, e.g. "MUL_MAT".
 """.trimStart('\n') else ""
         val models = buildString {
             if (opts.ditModels.isNotEmpty()) append("- \"dit_model\": one of ${opts.ditModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
             if (opts.lmModels.isNotEmpty()) append("- \"lm_model\": one of ${opts.lmModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
         }
-        val head = PROMPT_HEAD.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon).replace("%MODELS%", models)
-        val state = STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(current, Backend.HEXAGON in opts.backends))
-        val songPart = song?.let { SONG_HEADER + pretty.encodeToString(JsonObject.serializer(), it) }.orEmpty()
-        return head + state + songPart + FINAL_LINE
+        val head = APPENDIX.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon).replace("%MODELS%", models)
+        return "\n\n" + head + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(current, Backend.HEXAGON in opts.backends))
     }
 
     /** The engine fields with their current values, as the bot should write them. */
@@ -117,13 +109,13 @@ RULES:
         put("lm_model", s.lmModel)
     }
 
-    private val ENGINE_KEYS = setOf(
+    val ENGINE_KEYS = setOf(
         "backend", "threads", "vaedevice", "vaechunk", "vaeoverlap", "lmoncpu", "skiplm", "noflashattention",
         "nofa", "clampfp16", "nobatchcfg", "hexagonprecision", "precision", "hexagonpowermode", "powermode",
         "hexagonhostbuf", "hostbuf", "hexagonopfilter", "opfilter", "extraenv", "env", "ditmodel", "lmmodel", "reset",
     )
 
-    private fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
+    fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
 
     /**
      * The engine half of a pasted block: its "engine" object, or, for a block

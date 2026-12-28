@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -172,11 +173,15 @@ fun Shell() {
         val latestDone = doneJobs.lastOrNull()
         var flash by remember { mutableStateOf<String?>(null) }
         var completeFlash by remember { mutableStateOf(false) }
+        val focus = LocalFocusManager.current
         LaunchedEffect(latestDone?.id) {
             val job = latestDone ?: return@LaunchedEffect
             // Results lives in the process, so a recreated screen doesn't replay it.
             if (job.id == Results.latestId) return@LaunchedEffect
             val st = job.state as GenState.Done
+            // A text handle mid-drag when the bar appears could leave Android's
+            // magnifier stuck on screen: drop focus and selection first.
+            focus.clearFocus(force = true)
             Results.announce(job.id)
             LibraryNav.tab = 0   // Library opens on this session's renders, newest first
             if (ui.autoPlay) {
@@ -237,6 +242,8 @@ fun Shell() {
             }
 
             overlay?.let { o -> OverlayHost(o, onClose = { overlay = null }) { OverlayContent(o) { overlay = it } } }
+
+            ByobBannerHost()
 
             CrashReportDialog()
             if (!ui.firstRunDone) FirstRunDialog()

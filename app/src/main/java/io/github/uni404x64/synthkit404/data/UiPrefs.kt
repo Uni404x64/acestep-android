@@ -28,6 +28,8 @@ data class UiState(
     val customColors: Map<String, String> = emptyMap(),
     val autoPlay: Boolean = false,
     val byobIncludeSettings: Boolean = true,
+    /** Phone → Engine: "Allow engine overrides in BYOB (Advanced)". Off = engine fields are reported and ignored. */
+    val byobEngine: Boolean = false,
     val lastByob: String = "",
     val collapsedCategories: Set<String> = emptySet(),
     val favoriteTracks: Set<String> = emptySet(),

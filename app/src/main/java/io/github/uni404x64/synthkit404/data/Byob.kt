@@ -34,7 +34,7 @@ object Byob {
     // Verbatim from Uni's spec. Raw string so `\n` stays literal for the bot.
     private val SYSTEM_PROMPT = """
 You are a music production translator configuring ACE-Step 1.5 (a 5Hz-LM + DiT music model).
-The user will describe a track, vibe, lyric idea, or edit. Respond with ONLY a single ```json``` code block and zero commentary outside it.
+The user will describe a track, vibe, lyric idea, or edit. Respond with ONLY ```json``` code blocks and zero commentary outside them: normally exactly one block. If the user asks for several versions or tests, give each one its own standalone ```json``` block (a complete object with its own "test_label"); NEVER put several songs or tests inside one object or one array. The user pastes one block at a time.
 
 HOW ACE-STEP 1.5 ACTUALLY READS YOUR OUTPUT:
 - `tags` is prepended directly onto `prompt` (comma-separated). NEVER repeat words across both fields. Combined, `tags` + `prompt` MUST stay around 6–12 concrete descriptors total—overstuffing (>15) dilutes the mix into generic mush.
@@ -64,14 +64,19 @@ ENGINE GUARDRAIL:
         "If the user asks to tweak, remix, or iterate on their current track, modify from this state. " +
         "If they ask for a brand-new genre, mood, or song idea, discard these values completely and build fresh:\n"
 
-    private const val FINAL_LINE = "\n\nOutput ONLY the ```json``` code block for the user's request below:"
+    private const val FINAL_LINE = "\n\nOutput ONLY the ```json``` code block(s) for the user's request below:"
 
     private val pretty = Json { prettyPrint = true }
 
     /** The text copied to the clipboard. */
-    fun prompt(includeSettings: Boolean, ws: Workspace): String {
-        if (!includeSettings) return SYSTEM_PROMPT + FINAL_LINE
-        return SYSTEM_PROMPT + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(ws)) + FINAL_LINE
+    /**
+     * The text copied to the clipboard. [engine] is the Advanced engine
+     * appendix (EngineByob.appendix), present only while "Allow engine
+     * overrides in BYOB" is on in Phone → Engine.
+     */
+    fun prompt(includeSettings: Boolean, ws: Workspace, engine: String? = null): String {
+        val state = if (includeSettings) STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(ws)) else ""
+        return SYSTEM_PROMPT + state + engine.orEmpty() + FINAL_LINE
     }
 
     /** Creative fields only, with real JSON types (null = auto). No engine fields. */
@@ -167,7 +172,33 @@ ENGINE GUARDRAIL:
 
     // ------------------------------------------------------------------ apply
 
-    class Applied(val workspace: Workspace, val count: Int)
+    /**
+     * [applied] names every field the block set (one entry per field, so the
+     * count is exact); [rejected] is field -> reason for values that couldn't
+     * be used. Unknown keys are checked by the caller, which also knows the
+     * engine keys.
+     */
+    class Applied(val workspace: Workspace, val applied: List<String>, val rejected: List<Pair<String, String>>) {
+        val count: Int get() = applied.size
+    }
+
+    /** Every key normal BYOB reads, normalized (lower case, letters and digits only). */
+    val SONG_KEYS: Set<String> = listOf(
+        "prompt", "caption", "style", "description", "lyrics", "lyric", "tags", "tag",
+        "audio_duration", "duration", "length", "duration_sec", "duration_seconds", "bpm", "tempo",
+        "key_scale", "key", "keyscale", "scale", "musical_key",
+        "time_signature", "time_sig", "timesignature", "timesig", "meter",
+        "vocal_language", "language", "lang", "vocal_lang",
+        "inference_steps", "steps", "shift", "timestep_shift", "lm_top_k", "top_k", "guidance_scale", "guidance",
+        "lm_cfg_scale", "lm_cfg", "seed", "audio_format", "output_format", "format",
+        "lm_temperature", "temperature", "lm_top_p", "top_p",
+    ).map { k -> k.lowercase().filter { it.isLetterOrDigit() } }.toSet()
+
+    /** Labels and notes a bot adds around the fields: never reported as unknown. */
+    val META_KEYS: Set<String> = setOf("testlabel", "label", "testname", "test", "name", "title", "notes", "note",
+        "comment", "comments", "explanation", "why", "reason", "engine")
+
+    fun normField(k: String) = normKeyName(k)
 
     /** One key read from the bot's JSON: absent, explicit auto (null/""/"auto"), or a value. */
     private sealed interface Field {
@@ -209,7 +240,10 @@ ENGINE GUARDRAIL:
 
         var w = ws
         var g = ws.gen
-        var n = 0
+        val applied = mutableListOf<String>()
+        val rejected = mutableListOf<Pair<String, String>>()
+        fun ok(name: String) { if (name !in applied) applied += name }
+        fun bad(name: String, why: String) { rejected += name to why }
 
         // Creative fields --------------------------------------------------
         val promptF = field("prompt", "caption", "style", "description")
@@ -218,13 +252,13 @@ ENGINE GUARDRAIL:
             Field.Auto -> ""
             Field.Absent -> null
         }
-        if (newPrompt != null) n++
+        if (newPrompt != null) ok("prompt")
         val blankSlate = !includeSettings && promptF !is Field.Absent
 
         when (val f = field("lyrics", "lyric")) {
-            is Field.Value -> { w = w.copy(lyrics = unescape(rawString(f))); n++ }
+            is Field.Value -> { w = w.copy(lyrics = unescape(rawString(f))); ok("lyrics") }
             // null or "" really means "let ACE-Step's LM write the lyrics".
-            Field.Auto -> { w = w.copy(lyrics = ""); n++ }
+            Field.Auto -> { w = w.copy(lyrics = ""); ok("lyrics") }
             Field.Absent -> {}
         }
 
@@ -234,7 +268,7 @@ ENGINE GUARDRAIL:
             Field.Absent -> null
         }
         if (incomingTags != null) {
-            w = withTags(w, incomingTags); n++
+            w = withTags(w, incomingTags); ok("tags")
         } else if (blankSlate) {
             w = w.copy(activeTags = emptyList())
         }
@@ -244,8 +278,9 @@ ENGINE GUARDRAIL:
         if (promptNow != null) w = w.copy(prompt = stripTagTokens(promptNow, w.activeTags))
 
         when (val f = field("audio_duration", "duration", "length", "duration_sec", "duration_seconds")) {
-            is Field.Value -> parseDuration(f.text)?.let { g = g.copy(duration = it.coerceIn(15, 240).toString()); n++ }
-            Field.Auto -> { g = g.copy(duration = ""); n++ }
+            is Field.Value -> parseDuration(f.text)?.let { g = g.copy(duration = it.coerceIn(15, 240).toString()); ok("audio_duration") }
+                ?: bad("audio_duration", "\"${f.text.take(30)}\" isn't a length in seconds")
+            Field.Auto -> { g = g.copy(duration = ""); ok("audio_duration") }
             Field.Absent -> {}
         }
 
@@ -253,9 +288,12 @@ ENGINE GUARDRAIL:
             when (val f = field(*names)) {
                 is Field.Value -> {
                     val v = norm(f.text)
-                    if (v != null) { set(v); n++ } else if (blankSlate) set("")
+                    if (v != null) { set(v); ok(names[0]) } else {
+                        bad(names[0], "\"${f.text.take(30)}\" isn't a valid value")
+                        if (blankSlate) set("")
+                    }
                 }
-                Field.Auto -> { set(""); n++ }
+                Field.Auto -> { set(""); ok(names[0]) }
                 Field.Absent -> if (blankSlate && current.isNotEmpty()) set("")
             }
         }
@@ -273,59 +311,60 @@ ENGINE GUARDRAIL:
         // Engine overrides: only when the JSON names them -------------------
         // 0 / null / "auto" = let ace-server pick from the model (turbo 8, base/sft 50); it caps at 100.
         when (val f = field("inference_steps", "steps")) {
-            is Field.Value -> f.text.toDoubleOrNull()?.let {
+            is Field.Value -> f.text.toDoubleOrNull().also { if (it == null) bad("inference_steps", "\"${f.text.take(30)}\" isn't a number") }?.let {
                 val v = it.toInt()
-                g = g.copy(steps = if (v <= 0) "" else v.coerceAtMost(100).toString()); n++
+                g = g.copy(steps = if (v <= 0) "" else v.coerceAtMost(100).toString()); ok("inference_steps")
             }
-            Field.Auto -> { g = g.copy(steps = ""); n++ }
+            Field.Auto -> { g = g.copy(steps = ""); ok("inference_steps") }
             Field.Absent -> {}
         }
         when (val f = field("shift", "timestep_shift")) {
-            is Field.Value -> f.text.toDoubleOrNull()?.let {
-                g = g.copy(shift = if (it <= 0.0) "" else fmt(it.coerceAtMost(10.0))); n++
+            is Field.Value -> f.text.toDoubleOrNull().also { if (it == null) bad("shift", "\"${f.text.take(30)}\" isn't a number") }?.let {
+                g = g.copy(shift = if (it <= 0.0) "" else fmt(it.coerceAtMost(10.0))); ok("shift")
             }
-            Field.Auto -> { g = g.copy(shift = ""); n++ }
+            Field.Auto -> { g = g.copy(shift = ""); ok("shift") }
             Field.Absent -> {}
         }
         when (val f = field("lm_top_k", "top_k")) {
-            is Field.Value -> f.text.toDoubleOrNull()?.let {
+            is Field.Value -> f.text.toDoubleOrNull().also { if (it == null) bad("lm_top_k", "\"${f.text.take(30)}\" isn't a number") }?.let {
                 val v = it.toInt()
-                g = g.copy(lmTopK = if (v <= 0) "" else v.coerceAtMost(1000).toString()); n++
+                g = g.copy(lmTopK = if (v <= 0) "" else v.coerceAtMost(1000).toString()); ok("lm_top_k")
             }
-            Field.Auto -> { g = g.copy(lmTopK = ""); n++ }
+            Field.Auto -> { g = g.copy(lmTopK = ""); ok("lm_top_k") }
             Field.Absent -> {}
         }
         when (val f = field("guidance_scale", "guidance")) {
-            is Field.Value -> f.text.toDoubleOrNull()?.let {
-                g = g.copy(guidance = if (it <= 0.0) "" else fmt(it.coerceAtMost(30.0))); n++
+            is Field.Value -> f.text.toDoubleOrNull().also { if (it == null) bad("guidance_scale", "\"${f.text.take(30)}\" isn't a number") }?.let {
+                g = g.copy(guidance = if (it <= 0.0) "" else fmt(it.coerceAtMost(30.0))); ok("guidance_scale")
             }
-            Field.Auto -> { g = g.copy(guidance = ""); n++ }
+            Field.Auto -> { g = g.copy(guidance = ""); ok("guidance_scale") }
             Field.Absent -> {}
         }
-        (field("lm_cfg_scale", "lm_cfg") as? Field.Value)?.text?.toDoubleOrNull()?.let {
-            g = g.copy(lmCfg = fmt(it.coerceIn(0.0, 10.0))); n++
+        (field("lm_cfg_scale", "lm_cfg") as? Field.Value)?.text?.let { t -> t.toDoubleOrNull() ?: run { bad("lm_cfg_scale", "\"${t.take(30)}\" isn't a number"); null } }?.let {
+            g = g.copy(lmCfg = fmt(it.coerceIn(0.0, 10.0))); ok("lm_cfg_scale")
         }
         when (val f = field("seed")) {
             is Field.Value -> {
-                if (f.text.equals("random", true)) { g = g.copy(seed = "-1"); n++ }
-                else f.text.toDoubleOrNull()?.let { g = g.copy(seed = it.toLong().coerceAtLeast(-1).toString()); n++ }
+                if (f.text.equals("random", true)) { g = g.copy(seed = "-1"); ok("seed") }
+                else f.text.toDoubleOrNull()?.let { g = g.copy(seed = it.toLong().coerceAtLeast(-1).toString()); ok("seed") }
+                    ?: bad("seed", "\"${f.text.take(30)}\" isn't a number")
             }
-            Field.Auto -> { g = g.copy(seed = "-1"); n++ }
+            Field.Auto -> { g = g.copy(seed = "-1"); ok("seed") }
             Field.Absent -> {}
         }
         (field("audio_format", "output_format", "format") as? Field.Value)?.text?.lowercase()?.let { v ->
             if (v.startsWith("wav") || v.startsWith("mp3")) {
-                g = g.copy(format = if (v.startsWith("wav")) "wav16" else "mp3"); n++
-            }
+                g = g.copy(format = if (v.startsWith("wav")) "wav16" else "mp3"); ok("audio_format")
+            } else bad("audio_format", "\"${v.take(20)}\" (wav or mp3)")
         }
-        (field("lm_temperature", "temperature") as? Field.Value)?.text?.toDoubleOrNull()?.let {
-            g = g.copy(lmTemperature = fmt(it.coerceIn(0.0, 2.0))); n++
+        (field("lm_temperature", "temperature") as? Field.Value)?.text?.let { t -> t.toDoubleOrNull() ?: run { bad("lm_temperature", "\"${t.take(30)}\" isn't a number"); null } }?.let {
+            g = g.copy(lmTemperature = fmt(it.coerceIn(0.0, 2.0))); ok("lm_temperature")
         }
-        (field("lm_top_p", "top_p") as? Field.Value)?.text?.toDoubleOrNull()?.let {
-            g = g.copy(lmTopP = fmt(it.coerceIn(0.0, 1.0))); n++
+        (field("lm_top_p", "top_p") as? Field.Value)?.text?.let { t -> t.toDoubleOrNull() ?: run { bad("lm_top_p", "\"${t.take(30)}\" isn't a number"); null } }?.let {
+            g = g.copy(lmTopP = fmt(it.coerceIn(0.0, 1.0))); ok("lm_top_p")
         }
 
-        return Applied(w.copy(gen = g), n)
+        return Applied(w.copy(gen = g), applied, rejected)
     }
 
     // ---------------------------------------------------------------- helpers

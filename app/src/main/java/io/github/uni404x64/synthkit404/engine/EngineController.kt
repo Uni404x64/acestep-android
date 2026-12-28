@@ -58,10 +58,65 @@ class EngineController(
     val progress: StateFlow<EngineProgress?> = _progress.asStateFlow()
 
     private val ring = ArrayDeque<String>()
-    private val LOG_LINES = 2000 // a full render log fits, so Copy logs gets all of it
+    private val LOG_LINES = 3000 // a full render log fits, so Copy logs gets all of it
     private val _log = MutableStateFlow<List<String>>(emptyList())
     /** Last lines of ace-server output (sanitized: no app paths). */
     val log: StateFlow<List<String>> = _log.asStateFlow()
+
+    /**
+     * Every log line also goes to files/logs/engine.log (rotated at 3 MB), and
+     * the ring is refilled from it at start-up, so switching apps or Android
+     * killing the process doesn't lose the log. Only Clear empties it.
+     */
+    private val logFile = java.io.File(context.filesDir, "logs/engine.log")
+    private var logOut: java.io.Writer? = null
+
+    /** Lines of the render in progress, for its generation.log sidecar (capped at 20k lines). */
+    private var capture: ArrayList<String>? = null
+
+    init {
+        runCatching {
+            if (logFile.isFile) {
+                val old = logFile.readLines().takeLast(LOG_LINES - 1)
+                if (old.isNotEmpty()) {
+                    synchronized(ring) {
+                        ring.addAll(old)
+                        ring.addLast("[app] --- earlier lines above are from before the app restarted ---")
+                        _log.value = ring.toList()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeToFile(line: String) {
+        runCatching {
+            val out = logOut ?: run {
+                logFile.parentFile?.mkdirs()
+                if (logFile.length() > 3_000_000) {
+                    logFile.renameTo(java.io.File(logFile.parentFile, "engine.log.1"))
+                }
+                java.io.OutputStreamWriter(java.io.FileOutputStream(logFile, true), Charsets.UTF_8).also { logOut = it }
+            }
+            out.write(line)
+            out.write("\n")
+            out.flush()
+            if (logFile.length() > 3_000_000) { out.close(); logOut = null }
+        }
+    }
+
+    /** Last BYOB paste's one-line summary; logged at the next render's start, then cleared. */
+    @Volatile var byobSummary: String? = null
+
+    /** Start collecting this render's lines (GenerationQueue, at job start). */
+    fun startCapture() = synchronized(ring) { capture = ArrayList() }
+
+    /** Stop collecting and return the render's lines as one text. */
+    fun stopCapture(): String = synchronized(ring) {
+        val c = capture
+        capture = null
+        c?.joinToString("\n").orEmpty()
+    }
 
     @Volatile private var process: Process? = null
     @Volatile private var startedWith: EngineSettings? = null
@@ -231,6 +286,8 @@ class EngineController(
             ring.addLast(clean)
             while (ring.size > LOG_LINES) ring.removeFirst()
             _log.value = ring.toList()
+            capture?.let { if (it.size < 20_000) it.add(clean) }
+            writeToFile(clean)
         }
     }
 
@@ -258,6 +315,9 @@ class EngineController(
         synchronized(ring) {
             ring.clear()
             _log.value = emptyList()
+            runCatching { logOut?.close() }
+            logOut = null
+            runCatching { logFile.delete(); java.io.File(logFile.parentFile, "engine.log.1").delete() }
         }
     }
 

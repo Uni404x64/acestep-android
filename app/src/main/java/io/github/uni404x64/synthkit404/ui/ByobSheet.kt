@@ -5,6 +5,8 @@ import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineEnv
 import io.github.uni404x64.synthkit404.models.ModelRole
 
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.serialization.json.JsonObject
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -62,10 +64,8 @@ fun ByobSheet(onClose: () -> Unit) {
 
     fun applyText(raw: String) {
         if (raw.isBlank()) { toast("❌ Paste the JSON from your AI first"); return }
-        when (val r = applyByobBlock(context, raw, ui.byobIncludeSettings, advanced = false)) {
-            is ByobResult.Bad -> toast(r.message)
-            is ByobResult.Ok -> { box = ""; toast(r.message); onClose() }
-        }
+        val r = applyByobBlock(context, raw, ui.byobIncludeSettings, engineAllowed = ui.byobEngine)
+        if (r.ok) { box = ""; onClose() }
     }
 
     Column(
@@ -88,7 +88,8 @@ fun ByobSheet(onClose: () -> Unit) {
             GhostButton(
                 if (copied) "✅ COPIED" else "📋 Copy AI Prompt",
                 onClick = {
-                    copyPlain(context, Byob.prompt(ui.byobIncludeSettings, app.workspace.value))
+                    val engine = if (ui.byobEngine) EngineByob.appendix(app.settings.value, engineByobOptions(context)) else null
+                    copyPlain(context, Byob.prompt(ui.byobIncludeSettings, app.workspace.value, engine))
                     copiedTick++
                     Toast.makeText(context, "📋 Copied! Go paste this into your AI.", Toast.LENGTH_SHORT).show()
                 },
@@ -97,6 +98,7 @@ fun ByobSheet(onClose: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
         }
+        if (ui.byobEngine) DimText("⚙ Engine overrides are on (Phone → Engine): the prompt also teaches your AI the engine settings.")
         DimText(
             if (ui.byobIncludeSettings) "Iterate: your current prompt, lyrics, tags, duration, BPM, key, meter and language ride along. " +
                 "Fields the AI leaves out stay as they are."
@@ -134,9 +136,37 @@ fun ByobSheet(onClose: () -> Unit) {
     }
 }
 
-sealed interface ByobResult {
-    class Ok(val message: String) : ByobResult
-    class Bad(val message: String) : ByobResult
+/**
+ * What one paste did, for the in-app banner and its copyable report:
+ * [applied] names every field that was used (song and engine together, so
+ * the green count is exact) and [rejected] every key that wasn't, with why.
+ */
+data class ByobReport(
+    val ok: Boolean,
+    val label: String?,
+    val applied: List<String>,
+    val rejected: List<Pair<String, String>>,
+    val message: String,
+    val blocks: Int = 1,
+    val engineChanges: List<String> = emptyList(),
+) {
+    fun text(): String = buildString {
+        append("SynthKit 404 BYOB report")
+        label?.let { append(": ").append(it) }
+        append('\n')
+        if (!ok) append("✗ ").append(message).append('\n')
+        if (blocks > 1) append("ℹ ").append(blocks).append(" code blocks found, applied the first\n")
+        applied.forEach { append("✓ ").append(it).append('\n') }
+        rejected.forEach { (k, why) -> append("✗ ").append(k); if (why.isNotEmpty()) append(": ").append(why); append('\n') }
+        if (engineChanges.isNotEmpty()) append("Engine changes (next render): ").append(engineChanges.joinToString(", ")).append('\n')
+    }.trimEnd()
+}
+
+/** The banner's state, app-wide: the last paste's report until it's dismissed. */
+object ByobBanner {
+    var report by mutableStateOf<ByobReport?>(null)
+    var shownAt by mutableLongStateOf(0L)
+    fun show(r: ByobReport) { report = r; shownAt = System.currentTimeMillis() }
 }
 
 /** What this phone offers Advanced BYOB: bundled backends and the model files on disk. */
@@ -152,56 +182,93 @@ fun engineByobOptions(context: Context): EngineByob.Options {
     )
 }
 
+private const val ENGINE_OFF = "blocked while Advanced BYOB is OFF (Phone → Engine)"
+private val FENCES = Regex("```")
+
 /**
- * One pasted block, from either BYOB box: song + generation fields go to the
- * workspace (normal BYOB rules), an "engine" object goes to the engine
- * settings. [advanced] also takes engine fields written at the top level.
- * Engine changes apply on the next render; the engine restarts by itself
- * when a launch setting moved.
+ * One pasted block: song + generation fields go to the workspace (normal
+ * BYOB rules). Engine fields, in an "engine" object or at the top level,
+ * go to the engine settings only while [engineAllowed]; otherwise each one
+ * is reported as blocked. Every key is either applied or rejected with a
+ * reason, and the result is shown in the banner.
  */
-fun applyByobBlock(context: Context, raw: String, includeSettings: Boolean, advanced: Boolean): ByobResult {
+fun applyByobBlock(context: Context, raw: String, includeSettings: Boolean, engineAllowed: Boolean): ByobReport {
     val app = SynthKitApp.instance
     val obj = runCatching { Byob.parse(raw) }.getOrNull()
     if (obj == null) {
         badJsonStreak++
-        return ByobResult.Bad(
-            if (badJsonStreak >= 3) "Bro. Your AI is broken. Go slap it or get a different one."
-            else "❌ Invalid JSON — make sure you copied the full code block",
-        )
+        return ByobReport(
+            ok = false, label = null, applied = emptyList(), rejected = emptyList(),
+            message = if (badJsonStreak >= 3) "Bro. Your AI is broken. Go slap it or get a different one."
+            else "Invalid JSON: copy the whole code block",
+        ).also(ByobBanner::show)
     }
-    val engineObj = EngineByob.section(obj, allowTopLevel = advanced)
-    val songObj = if (engineObj === obj) null else obj
-    val song = songObj?.let { Byob.apply(it, app.workspace.value, includeSettings) }
-    val eng = engineObj?.let { EngineByob.apply(it, app.settings.value, engineByobOptions(context), EngineByob.label(obj)) }
-    val songCount = song?.count ?: 0
-    val engChanges = eng?.changed.orEmpty()
-    if (songCount == 0 && engChanges.isEmpty() && eng?.ignored.isNullOrEmpty()) {
-        badJsonStreak++
-        return ByobResult.Bad(
-            if (badJsonStreak >= 3) "Bro. Your AI is broken. Go slap it or get a different one."
-            else if (advanced) "❌ That JSON has no engine or song fields in it"
-            else "❌ That JSON has no song fields in it (prompt, lyrics, tags...)",
-        )
+    val blocks = (FENCES.findAll(raw).count() / 2).coerceAtLeast(1)
+    val label = EngineByob.label(obj)
+    val norm = EngineByob::norm
+    val rejected = mutableListOf<Pair<String, String>>()
+
+    // Engine half: nested "engine" object wins over top-level engine keys.
+    val engineKey = obj.keys.firstOrNull { norm(it) == "engine" }
+    val nested = engineKey?.let { obj[it] as? JsonObject }
+    val topEngine = obj.filterKeys { norm(it) in EngineByob.ENGINE_KEYS }
+    var engineIn: JsonObject? = null
+    if (engineAllowed) {
+        if (engineKey != null && nested == null) rejected += "engine" to "not an object"
+        val merged: Map<String, kotlinx.serialization.json.JsonElement> = topEngine + (nested ?: emptyMap())
+        if (merged.isNotEmpty()) engineIn = JsonObject(merged)
+    } else {
+        if (engineKey != null) rejected += "engine" to ENGINE_OFF
+        topEngine.keys.forEach { rejected += it to "engine setting, $ENGINE_OFF" }
     }
-    badJsonStreak = 0
-    if (song != null && songCount > 0) app.workspace.update { song.workspace }
-    if (eng != null) {
+
+    // Song half, then keys nobody reads.
+    val song = Byob.apply(obj, app.workspace.value, includeSettings)
+    rejected += song.rejected
+    obj.keys.filter { k -> norm(k).let { it !in Byob.SONG_KEYS && it !in Byob.META_KEYS && it !in EngineByob.ENGINE_KEYS } }
+        .forEach { rejected += it to "unknown key" }
+
+    val applied = song.applied.toMutableList()
+    var changes = emptyList<String>()
+    val opts = if (engineIn != null) engineByobOptions(context) else null
+    if (engineIn != null && opts != null) {
+        val cur = app.settings.value
+        val eng = EngineByob.apply(engineIn, cur, opts, label)
+        // Per-key verdicts, so a bad value in one field doesn't hide the good ones.
+        engineIn.forEach { (k, v) ->
+            if (norm(k) !in EngineByob.ENGINE_KEYS && norm(k) !in setOf("vae", "dit", "lm")) return@forEach
+            val one = EngineByob.apply(JsonObject(mapOf(k to v)), cur, opts)
+            if (one.ignored.isEmpty()) applied += "engine.$k = ${v.toString().take(60)}"
+        }
+        eng.ignored.forEach { rejected += "engine.${it.substringBefore(' ')}" to it.substringAfter(' ', "").trim() }
+        changes = eng.changed
         app.settings.update { eng.settings }
         app.engine.note(
-            "BYOB test" + (eng.label?.let { " \"$it\"" } ?: "") + ": " +
-                engChanges.ifEmpty { listOf("no engine change") }.joinToString(", ") +
+            "BYOB test" + (label?.let { " \"$it\"" } ?: "") + ": " +
+                changes.ifEmpty { listOf("no engine change") }.joinToString(", ") +
                 (if (eng.ignored.isNotEmpty()) " | ignored: " + eng.ignored.joinToString(", ") else ""),
         )
     }
-    app.ui.update { it.copy(lastByob = raw) }
-    val parts = buildList {
-        eng?.label?.let { add("🧪 $it") }
-        if (songCount > 0) add("✅ $songCount song settings")
-        if (engChanges.isNotEmpty()) add("⚙ " + engChanges.joinToString(", ") + " (next render)")
-        else if (eng != null) add("⚙ engine unchanged")
-        if (!eng?.ignored.isNullOrEmpty()) add("Ignored: " + eng!!.ignored.joinToString(", "))
+
+    if (applied.isEmpty()) {
+        badJsonStreak++
+        return ByobReport(
+            ok = false, label = label, applied = applied, rejected = rejected, blocks = blocks,
+            message = if (badJsonStreak >= 3) "Bro. Your AI is broken. Go slap it or get a different one."
+            else "Nothing usable in that JSON",
+        ).also(ByobBanner::show)
     }
-    return ByobResult.Ok(parts.joinToString("\n"))
+    badJsonStreak = 0
+    if (song.applied.isNotEmpty()) app.workspace.update { song.workspace }
+    app.ui.update { it.copy(lastByob = raw) }
+    val report = ByobReport(
+        ok = true, label = label, applied = applied, rejected = rejected, blocks = blocks,
+        message = "Applied", engineChanges = changes,
+    )
+    app.engine.byobSummary = (label?.let { "\"$it\" " } ?: "") + "applied ${applied.size}, rejected ${rejected.size}" +
+        (if (rejected.isNotEmpty()) " (" + rejected.joinToString(", ") { it.first } + ")" else "")
+    ByobBanner.show(report)
+    return report
 }
 
 fun copyPlain(context: Context, text: String) {

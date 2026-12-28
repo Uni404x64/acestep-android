@@ -32,7 +32,9 @@ class ByobTest {
         assertFalse(p.contains("<!--"))
         assertFalse(p.contains("dusty rhodes"))
         assertTrue(p.startsWith("You are a music production translator configuring ACE-Step 1.5"))
-        assertTrue(p.endsWith("Output ONLY the ```json``` code block for the user's request below:"))
+        assertTrue(p.endsWith("Output ONLY the ```json``` code block(s) for the user's request below:"))
+        assertTrue(p.contains("NEVER put several songs or tests inside one object"))
+        assertFalse(p.contains("ENGINE FIELDS"))
         assertTrue(p.contains("Use `\\n` for line breaks."))
     }
 
@@ -201,5 +203,29 @@ class ByobTest {
         assertEquals(listOf("lo-fi", "jazz", "piano"),
             Byob.tagList(Json.parseToJsonElement("[\"Lo-Fi\", \"jazz, piano\", \"#jazz\"]")))
         assertEquals(listOf("a"), Byob.tagList(JsonPrimitive(" a ,, ")))
+    }
+
+    // BYOB report: every field is counted once and every bad value is named.
+    @Test fun appliedAndRejectedAreExact() {
+        val r = Byob.apply(Byob.parse("""{"prompt": "dub techno", "tags": ["dub"], "bpm": "fast", "key": "f# min",
+            "seed": 404, "audio_format": "flac", "lm_top_p": "high", "audio_duration": 60, "duration": 90}"""),
+            Workspace(), includeSettings = true)
+        assertEquals(listOf("prompt", "tags", "audio_duration", "key_scale", "seed"), r.applied)
+        assertEquals("F# minor", r.workspace.gen.keyScale)
+        assertEquals(r.applied.size, r.count)
+        assertEquals(setOf("bpm", "audio_format", "lm_top_p"), r.rejected.map { it.first }.toSet())
+    }
+
+    @Test fun engineAppendixRidesOnlyWhenGiven() {
+        val p = Byob.prompt(true, iterating, engine = "\n\nADVANCED ENGINE OVERRIDES test")
+        assertTrue(p.contains("ADVANCED ENGINE OVERRIDES test"))
+        assertTrue(p.endsWith("for the user's request below:"))
+        assertTrue(p.indexOf("CURRENT WORKSPACE STATE") < p.indexOf("ADVANCED ENGINE OVERRIDES"))
+    }
+
+    @Test fun songAndMetaKeysAreKnown() {
+        for (k in listOf("prompt", "Key_Scale", "audio-duration", "lm_top_k")) assertTrue(k, Byob.normField(k) in Byob.SONG_KEYS)
+        for (k in listOf("test_label", "engine", "notes")) assertTrue(k, Byob.normField(k) in Byob.META_KEYS)
+        assertFalse(Byob.normField("warp_drive") in Byob.SONG_KEYS)
     }
 }

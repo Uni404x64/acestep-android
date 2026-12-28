@@ -1,0 +1,48 @@
+diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
+index d9da422..21f679c 100644
+--- a/src/qwen3-lm.h
++++ b/src/qwen3-lm.h
+@@ -542,17 +542,15 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int
+ 
+         // Residual
+         hidden = ggml_add(ctx, hidden, attn);
+-        if (m->clamp_fp16) {
+-            hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+-        }
++        // SynthKit 404 (patch 0006): no hidden-state clamp. Qwen3's residual stream carries
++        // massive activations past 65504; clipping them broke EOS and the music (Uni's T12 vs T15).
+ 
+         // Post-attention norm + MLP
+         norm                     = qwen3_rms_norm(ctx, hidden, ly->post_attn_layernorm, c.rms_norm_eps);
+         struct ggml_tensor * mlp = qwen3_build_mlp(ctx, ly, norm, n_tokens);
+         hidden                   = ggml_add(ctx, hidden, mlp);
+-        if (m->clamp_fp16) {
+-            hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+-        }
++        // SynthKit 404 (patch 0006): no hidden-state clamp. Qwen3's residual stream carries
++        // massive activations past 65504; clipping them broke EOS and the music (Uni's T12 vs T15).
+     }
+ 
+     // Final norm
+@@ -797,17 +795,15 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
+             // Batched O proj
+             struct ggml_tensor * attn_out = qwen3_linear(ctx, ly->o_proj, attn_cat);
+             hidden                        = ggml_add(ctx, hidden, attn_out);
+-            if (m->clamp_fp16) {
+-                hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+-            }
++            // SynthKit 404 (patch 0006): no hidden-state clamp. Qwen3's residual stream carries
++            // massive activations past 65504; clipping them broke EOS and the music (Uni's T12 vs T15).
+ 
+             // Batched FFN
+             norm                     = qwen3_rms_norm(ctx, hidden, ly->post_attn_layernorm, c.rms_norm_eps);
+             struct ggml_tensor * mlp = qwen3_build_mlp(ctx, ly, norm, N);
+             hidden                   = ggml_add(ctx, hidden, mlp);
+-            if (m->clamp_fp16) {
+-                hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
+-            }
++            // SynthKit 404 (patch 0006): no hidden-state clamp. Qwen3's residual stream carries
++            // massive activations past 65504; clipping them broke EOS and the music (Uni's T12 vs T15).
+         }
+ 
+         // Final norm + LM head

@@ -127,7 +127,9 @@ fun LibraryPanel(onReapplied: () -> Unit) {
                 enableDismissFromStartToEnd = true,
                 enableDismissFromEndToStart = true,
                 backgroundContent = {
-                    Box(
+                    // Red only while a swipe is actually moving the card; at rest the
+                    // translucent card would otherwise tint every song red (Uni's T-sweep, item 7).
+                    if (swipe.dismissDirection != SwipeToDismissBoxValue.Settled) Box(
                         Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).background(p.red.copy(alpha = 0.25f))
                             .padding(horizontal = 20.dp),
                         contentAlignment = if (swipe.dismissDirection == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
@@ -169,6 +171,7 @@ fun LibraryPanel(onReapplied: () -> Unit) {
                     if (item.lyrics.isNotBlank()) {
                         DimText(item.lyrics.take(600), mono = true)
                     }
+                    GenerationLogSection(item.track.dir)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GhostButton("Copy Prompt", onClick = {
                             copyPlain(context, item.caption)

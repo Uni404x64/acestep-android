@@ -38,7 +38,29 @@ data class EngineSettings(
     val skipLm: Boolean = false,
     /** Debug: extra KEY=VALUE env vars for ace-server (GGML_* / ACE_* only), e.g. GGML_VK_DISABLE_FUSION=1. */
     val extraEnv: String = "",
-)
+) {
+    /**
+     * The Hexagon setup Uni verified on the S25 (T14: a 2:30 song in 171 s):
+     * everything on HTP0 incl. the VAE and the LM, flash attention on, no clamp,
+     * batched CFG, HMX FP16 + F32 preset, 8 threads, VAE tiles 256/16.
+     * Keeps models, packs and the debug env as they are.
+     */
+    fun withNpuRecommended(): EngineSettings = copy(
+        backend = Backend.HEXAGON,
+        vaeDevice = VaeDevice.SAME,
+        lmOnCpu = false,
+        skipLm = false,
+        noFlashAttention = false,
+        clampFp16 = false,
+        noBatchCfg = false,
+        hexagonPrecision = "fp32",
+        threads = 8,
+        vaeChunk = 256,
+        vaeOverlap = 16,
+    )
+
+    val isNpuRecommended: Boolean get() = this == withNpuRecommended()
+}
 
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -100,6 +122,9 @@ class AppSettings(context: Context) {
         if (v < 3 && prefs.contains("vae_on_cpu")) {
             e.putString("vae_device", if (prefs.getBoolean("vae_on_cpu", true)) "cpu" else "same").remove("vae_on_cpu")
         }
+        // v5: --clamp-fp16 clipped the LM's residual stream: no EOS, dead-air audio on CPU
+        // and HTP0 alike (Uni's T12 vs T15). Turn it off once; patch 0006 drops the LM clamp anyway.
+        if (v < 5) e.putBoolean("clamp_fp16", false)
         e.putInt("settings_version", SETTINGS_VERSION).apply()
     }
 
@@ -129,6 +154,6 @@ class AppSettings(context: Context) {
     }
 
     companion object {
-        const val SETTINGS_VERSION = 4
+        const val SETTINGS_VERSION = 5
     }
 }

@@ -71,6 +71,21 @@ Measured on a synthetic VAE (random weights, real graph, 64 latent frames,
 same build did 2.8x less work. Output matches the F16 run at 72 dB SNR (the
 difference is F16 weight rounding). Real S25 speed still needs a phone run.
 
+## 0006-lm-no-hidden-clamp.patch
+
+Quality, in `src/qwen3-lm.h`. Removes the four `ggml_clamp(hidden, ±65504)`
+calls that `--clamp-fp16` added to the 5Hz LM's residual stream (after
+attention and after the FFN, in both the single and the batched forward).
+Qwen3 carries "massive activations" past 65504 in a few residual channels;
+clipping them wrecks attention, so the LM never emits EOS (runs to its token
+cap) and the codes decode to near-silence. Uni's S25 sweep showed it on CPU
+and HTP0 alike: T12 (clamp off) stopped cleanly at 299 codes, rms 0.18; T15
+(clamp on) ran to the 401 cap, rms 0.0012. ggml_clamp on CPU is a plain
+elementwise clamp, so the clip itself is the cause, not a backend bug. The V
+clamp before the F16 KV cache stays (V never reaches those values), and the
+condition encoder's clamp is untouched. The app also turns the setting off
+once on update (settings v5).
+
 ## ggml/0001-llamafile-f32-only-on-arm.patch
 
 Applied inside the `ggml` submodule. Upstream switches llamafile (tinyBLAS)

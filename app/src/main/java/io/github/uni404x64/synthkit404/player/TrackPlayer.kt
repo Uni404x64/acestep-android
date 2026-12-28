@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -42,7 +44,19 @@ class TrackPlayer(private val context: Context) {
         }
     }
 
-    private fun ensure(): ExoPlayer = player ?: ExoPlayer.Builder(context).build().also { p ->
+    // Music, with ExoPlayer handling audio focus: it asks for focus only when
+    // playback actually starts (an explicit Play) and pauses for a call or
+    // another app. A merely loaded track holds no focus and opens no audio
+    // output (load() doesn't prepare), so it can't pause anyone else's audio.
+    private val attrs = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+
+    private fun ensure(): ExoPlayer = player ?: ExoPlayer.Builder(context)
+        .setAudioAttributes(attrs, /* handleAudioFocus = */ true)
+        .setHandleAudioBecomingNoisy(true)
+        .build().also { p ->
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _ui.value = _ui.value.copy(playing = isPlaying)
@@ -64,9 +78,9 @@ class TrackPlayer(private val context: Context) {
         val p = ensure()
         if (_ui.value.track?.audio != track.audio) {
             p.setMediaItem(MediaItem.fromUri(Uri.fromFile(track.audio)))
-            p.prepare()
             _ui.value = PlayerUi(track = track)
         }
+        if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
     }
 
@@ -74,15 +88,18 @@ class TrackPlayer(private val context: Context) {
     fun load(track: Track) = main.post {
         if (_ui.value.track?.audio == track.audio) return@post
         val p = ensure()
-        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(track.audio)))
-        p.prepare()
         p.pause()
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(track.audio)))
+        // No prepare(): that waits for the first Play, so nothing opens an audio output yet.
         _ui.value = PlayerUi(track = track, durationMs = (track.seconds * 1000).toLong())
     }
 
     fun toggle() = main.post {
         val p = player ?: return@post
-        if (p.isPlaying) p.pause() else p.play()
+        if (p.isPlaying) p.pause() else {
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            p.play()
+        }
     }
 
     fun seekTo(ms: Long) = main.post { player?.seekTo(ms); main.post(ticker) }

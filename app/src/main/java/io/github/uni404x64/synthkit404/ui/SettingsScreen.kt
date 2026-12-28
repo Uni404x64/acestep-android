@@ -1,5 +1,8 @@
 package io.github.uni404x64.synthkit404.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.clickable
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -87,7 +90,11 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     selectable.forEachIndexed { i, b ->
                         SegmentedButton(
                             selected = s.backend == b,
-                            onClick = { app.settings.update { it.copy(backend = b) } },
+                            onClick = {
+                                // Picking the NPU applies the setup verified on the S25 (T14); every
+                                // field stays editable below, and the button there re-applies it.
+                                app.settings.update { if (b == Backend.HEXAGON && it.backend != b) it.withNpuRecommended() else it.copy(backend = b) }
+                            },
                             shape = SegmentedButtonDefaults.itemShape(i, selectable.size),
                         ) { Text(b.label.substringBefore(" ")) }
                     }
@@ -115,9 +122,9 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     }
                 }
                 Text(
-                    "CPU is the safe default: the VAE is the most precision-sensitive stage. Vulkan GPU puts it on " +
-                        "the Adreno while the DiT stays on the engine's device (e.g. Hexagon NPU DiT + Vulkan VAE). " +
-                        "The DiT is unloaded before the VAE loads, so they don't share RAM at the same time.",
+                    "On the Hexagon NPU, Same is fastest: the VAE runs on HTP0 at about 15 ms per frame, 2.35x the " +
+                        "CPU VAE, with the same output. On the other backends CPU is the safe pick. Vulkan GPU needs the " +
+                        "serialize env vars in Debug on this phone. The DiT is unloaded before the VAE loads.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -153,6 +160,20 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
         if (s.backend == Backend.HEXAGON) {
             item {
                 Panel("Hexagon NPU") {
+                    if (s.isNpuRecommended) {
+                        Text("✓ Recommended NPU settings", color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Button(onClick = { app.settings.update { it.withNpuRecommended() } }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Apply recommended NPU settings")
+                        }
+                    }
+                    Text(
+                        "Everything on HTP0 (VAE Same, LM on the NPU), flash attention on, no FP16 clamp, batched CFG, " +
+                            "HMX FP16 + F32, 8 threads, VAE 256/16. That rendered a 2:30 song in 171 s on the S25.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text("Power mode", style = MaterialTheme.typography.bodyMedium)
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                         EngineDefaults.HEXAGON_POWER_MODES.forEachIndexed { i, m ->
@@ -172,23 +193,28 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                         }
                     }
                     Text("NPU precision", style = MaterialTheme.typography.bodyMedium)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        EngineDefaults.HEXAGON_PRECISIONS.forEachIndexed { i, m ->
-                            SegmentedButton(
-                                selected = s.hexagonPrecision == m,
-                                onClick = { app.settings.update { it.copy(hexagonPrecision = m) } },
-                                shape = SegmentedButtonDefaults.itemShape(i, EngineDefaults.HEXAGON_PRECISIONS.size),
-                            ) { Text(when (m) { "int8" -> "INT8"; "fp16" -> "FP16"; "hvx" -> "HVX"; else -> "FP32 act." }) }
+                    // Config keys stay int8/fp16/fp32/hvx; only the names on screen changed.
+                    EngineDefaults.HEXAGON_PRECISIONS.sortedBy { if (it == "fp32") 0 else 1 }.forEach { m ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { app.settings.update { it.copy(hexagonPrecision = m) } },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = s.hexagonPrecision == m, onClick = { app.settings.update { it.copy(hexagonPrecision = m) } })
+                            Column(Modifier.weight(1f)) {
+                                Text(precisionLabel(m), style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    when (m) {
+                                        "fp32" -> "Matrix unit in FP16, everything else F32. Clean audio, fastest verified."
+                                        "hvx" -> "Vector cores only, no matrix unit. Slower; rules HMX out as a cause."
+                                        "fp16" -> "Activations lowered to FP16 too. Rendered silence on an 8 Elite."
+                                        else -> "ggml's LLM default. Fastest, can turn music into noise."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
-                    Text(
-                        "INT8 is ggml's LLM default (fastest, can turn music into noise). FP16 also lowers " +
-                            "activations to FP16, which rendered silence on an 8 Elite. FP32 act. (default) keeps " +
-                            "activations in FP32. HVX skips the HMX matrix unit and uses only the vector cores: " +
-                            "slower, rules out HMX as the cause.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     var filter by remember(s.hexagonOpFilter) { mutableStateOf(s.hexagonOpFilter) }
                     OutlinedTextField(
                         value = filter,
@@ -246,6 +272,12 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                 ToggleRow("Clamp to FP16 range (--clamp-fp16)", s.clampFp16) { v ->
                     app.settings.update { it.copy(clampFp16 = v) }
                 }
+                Text(
+                    "Leave off. It clipped the song planner's activations: no end of song and near-silent audio on " +
+                        "CPU and NPU alike. This build no longer clamps the planner, but the flag still touches the encoders.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (s.clampFp16) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 ToggleRow("Split CFG passes (--no-batch-cfg)", s.noBatchCfg) { v ->
                     app.settings.update { it.copy(noBatchCfg = v) }
                 }
@@ -288,7 +320,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
         }
 
         // Tucked at the very bottom on purpose: a testing tool, not an everyday setting.
-        item { AdvancedByobPanel() }
+        item { AdvancedByobToggle() }
     }
 }
 
@@ -369,4 +401,13 @@ fun EngineConsole() {
         }
         if (log.size > lines) TextButton(onClick = { lines += 100 }) { Text("Show more") }
     }
+}
+
+/** On-screen name of a Hexagon precision preset (the config key stays as is). */
+fun precisionLabel(key: String): String = when (key) {
+    "fp32" -> "HMX FP16 + F32 (Recommended)"
+    "hvx" -> "HVX only"
+    "fp16" -> "FP16 everywhere"
+    "int8" -> "INT8"
+    else -> key
 }

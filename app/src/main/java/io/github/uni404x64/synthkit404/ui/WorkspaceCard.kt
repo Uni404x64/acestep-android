@@ -169,17 +169,10 @@ fun WorkspaceCard(
     }
 
     val scroll = rememberScrollState()
-    val result = latestResult()
-    // A new result lands at the top of this screen: bring it into view.
-    LaunchedEffect(result?.id) { if (result != null) scroll.animateScrollTo(0) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        if (result != null) {
-            ResultCard(result)
-            Spacer(Modifier.height(10.dp))
-        }
         if (missingModels.isNotEmpty()) {
             GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                 Text("Models needed", color = p.yellow, fontWeight = FontWeight.SemiBold)

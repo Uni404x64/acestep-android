@@ -89,13 +89,31 @@ class EngineByobTest {
         assertEquals(listOf("backend vulkan", "skip planner on"), r.changed)
     }
 
-    @Test fun promptListsOnlyWhatThisBuildHas() {
-        val pm = EngineByob.prompt(EngineSettings(), main, null)
+    @Test fun appendixListsOnlyWhatThisBuildHas() {
+        val pm = EngineByob.appendix(EngineSettings(), main)
         assertFalse(pm.contains("hexagon_precision"))
         assertTrue(pm.contains("\"cpu\", \"opencl\", \"vulkan\""))
-        val pn = EngineByob.prompt(EngineSettings(), npu, EngineByob.songSnapshot(Workspace()))
+        assertTrue(pm.contains("ENGINE SETTINGS ON THE PHONE"))
+        val pn = EngineByob.appendix(EngineSettings(), npu)
         assertTrue(pn.contains("hexagon_precision"))
         assertTrue(pn.contains("acestep-v15-turbo-Q5_K_M.gguf"))
-        assertTrue(pn.contains("CURRENT SONG FIELDS"))
+        assertTrue(pn.contains("Leave false"))
+    }
+
+    @Test fun npuRecommendedIsUnisT14Setup() {
+        val start = EngineSettings(threads = 4, vaeDevice = VaeDevice.CPU, lmOnCpu = true, clampFp16 = true,
+            noFlashAttention = true, hexagonPrecision = "hvx", ditModel = "acestep-v15-turbo-Q8_0.gguf", extraEnv = "GGML_X=1")
+        val r = start.withNpuRecommended()
+        assertEquals(Backend.HEXAGON, r.backend)
+        assertEquals(VaeDevice.SAME, r.vaeDevice)
+        assertFalse(r.lmOnCpu); assertFalse(r.skipLm); assertFalse(r.noFlashAttention)
+        assertFalse(r.clampFp16); assertFalse(r.noBatchCfg)
+        assertEquals("fp32", r.hexagonPrecision)
+        assertEquals(8, r.threads)
+        assertEquals(256, r.vaeChunk); assertEquals(16, r.vaeOverlap)
+        assertEquals("acestep-v15-turbo-Q8_0.gguf", r.ditModel)
+        assertEquals("GGML_X=1", r.extraEnv)
+        assertTrue(r.isNpuRecommended)
+        assertFalse(start.isNpuRecommended)
     }
 }

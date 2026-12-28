@@ -75,6 +75,8 @@ data class GenJob(
  * audio, the request, and the Stage 1 LM output (Phase 3 re-renders from it).
  * State is persisted only by writing those files on completion.
  */
+const val GENERATION_LOG = "generation.log"
+
 class GenerationQueue(
     private val context: Context,
     private val engine: EngineController,
@@ -186,8 +188,16 @@ class GenerationQueue(
         val started = System.currentTimeMillis()
         EngineService.acquire(context, EngineService.Reason.RENDER)
         engine.resetProgress()
+        engine.startCapture()
+        engine.note("Render ${job.id} start: " + renderSummary() + " | " + schedInfo())
+        engine.byobSummary?.let { engine.note("BYOB before this render: $it"); engine.byobSummary = null }
         val progressWatcher = scope.launch {
+            var lastStage = ""
             engine.progress.collect { p ->
+                if (p != null && p.stage != lastStage) {
+                    lastStage = p.stage
+                    engine.note("Stage ${p.stage} | " + schedInfo())
+                }
                 if (p != null) {
                     val cur = _jobs.value.firstOrNull { it.id == id }?.state
                     if (cur is GenState.Running) setState(id, GenState.Running(p.stage, p.fraction, started))
@@ -270,6 +280,9 @@ class GenerationQueue(
 
             val track = saveTrack(request, ace, stage1, audio, latent, job.backend, System.currentTimeMillis() - started)
             val took = System.currentTimeMillis() - started
+            engine.note("Render ${job.id} done in ${took / 1000}s | " + schedInfo())
+            // Per-song log sidecar: lives in the track's folder, so deleting the song deletes it too.
+            runCatching { File(track.dir, GENERATION_LOG).writeText(engine.stopCapture()) }
             setState(id, GenState.Done(track, took))
             if (!io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground) {
                 ResultNotifier.trackReady(context, track, took)
@@ -291,6 +304,7 @@ class GenerationQueue(
                 setState(id, GenState.Failed(msg, engine.tail(20), crashed))
             }
         } finally {
+            engine.stopCapture()   // no-op after a Done; drops a failed or cancelled job's lines
             progressWatcher.cancel()
             currentRemoteId = null
             currentLocalId = -1
@@ -410,6 +424,29 @@ class GenerationQueue(
                 JobStatus.RUNNING -> delay(500)
             }
         }
+    }
+
+    private fun renderSummary(): String {
+        val s = settings.value
+        return "backend=${s.backend.id} threads=${s.threads} vae=${s.vaeDevice.id} ${s.vaeChunk}/${s.vaeOverlap}" +
+            (if (s.backend == Backend.HEXAGON) " precision=${s.hexagonPrecision} power=${s.hexagonPowerMode}" else "") +
+            " lm_on_cpu=${s.lmOnCpu} skip_lm=${s.skipLm} no_fa=${s.noFlashAttention} clamp_fp16=${s.clampFp16}" +
+            " no_batch_cfg=${s.noBatchCfg}" + (if (s.extraEnv.isNotBlank()) " env=\"${s.extraEnv}\"" else "")
+    }
+
+    /**
+     * Whether the app is on screen and which CPUs Android lets it use right
+     * now, logged at render start and end: a backgrounded render that crawls
+     * shows here if One UI moved the app to a smaller CPU set.
+     */
+    private fun schedInfo(): String {
+        val fg = io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground
+        val cpus = runCatching {
+            File("/proc/self/status").readLines().firstOrNull { it.startsWith("Cpus_allowed_list") }
+                ?.substringAfter(':')?.trim()
+        }.getOrNull() ?: "?"
+        val cpuset = runCatching { File("/proc/self/cpuset").readText().trim() }.getOrNull() ?: "?"
+        return "app ${if (fg) "on screen" else "in background"}, cpus $cpus, cpuset $cpuset"
     }
 
     private fun saveTrack(

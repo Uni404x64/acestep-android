@@ -1,5 +1,16 @@
 package io.github.uni404x64.synthkit404.ui
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import android.widget.Toast
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -96,11 +107,14 @@ fun PlayerRow(track: Track) {
 
 /** Peaks as bars; the played part in the accent color. Tap or drag to seek. */
 @Composable
-private fun WaveformScrubber(peaks: FloatArray, progress: Float, enabled: Boolean, onSeek: (Float) -> Unit) {
+internal fun WaveformScrubber(
+    peaks: FloatArray, progress: Float, enabled: Boolean, onSeek: (Float) -> Unit,
+    height: androidx.compose.ui.unit.Dp = 40.dp,
+) {
     val p = LocalPalette.current
     val seek by rememberUpdatedState(onSeek)
     Canvas(
-        Modifier.fillMaxWidth().height(40.dp)
+        Modifier.fillMaxWidth().height(height)
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { o -> seek((o.x / size.width).coerceIn(0f, 1f)) }
@@ -180,4 +194,35 @@ fun shareTrack(context: Context, t: Track) {
         }
         context.startActivity(Intent.createChooser(send, "Share track"))
     }.onFailure { io.github.uni404x64.synthkit404.data.CrashLog.nonFatal("share track", it) }
+}
+
+
+/**
+ * Collapsible "Generation log" for one song: the render's full engine log,
+ * saved next to the track as generation.log (deleted with the song).
+ */
+@Composable
+fun GenerationLogSection(dir: java.io.File) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val file = remember(dir) { java.io.File(dir, io.github.uni404x64.synthkit404.engine.GENERATION_LOG) }
+    if (!file.isFile) return
+    var open by remember(dir) { mutableStateOf(false) }
+    val text by produceState<String?>(null, dir) { value = withContext(Dispatchers.IO) { runCatching { file.readText() }.getOrNull() } }
+    val lines = text?.lines()?.size ?: 0
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        GhostButton(if (open) "Hide generation log" else "Generation log ($lines lines)", onClick = { open = !open },
+            modifier = Modifier.weight(1f))
+        GhostButton("Copy log", onClick = {
+            text?.let { copyPlain(context, it); Toast.makeText(context, "Log copied ($lines lines)", Toast.LENGTH_SHORT).show() }
+        })
+    }
+    if (open) {
+        Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+            SelectionContainer {
+                Text(text.orEmpty().lines().takeLast(400).joinToString("\n"), color = p.text2,
+                    fontFamily = Mono, fontSize = 10.sp, lineHeight = 12.sp)
+            }
+        }
+    }
 }
