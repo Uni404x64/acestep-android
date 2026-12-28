@@ -242,7 +242,23 @@ private fun FlashLibrarySection(item: io.github.uni404x64.synthkit404.data.Libra
     val replay = item.flashReplay
     if (item.canFlashRerender && replay != null) {
         val current = replay["steps"]?.toString()?.toIntOrNull()
-        DimText("🔁 Re-render this song (no LM, same codes and seeds)" + (current?.let { ", now $it steps" } ?: ""))
+        val settings by app.settings.collectAsStateWithLifecycle()
+        // Local Flash DiT files (any quant): the re-render can swap the DiT, never the LM.
+        val dits = remember(item.id) {
+            app.models.localModels()
+                .filter { io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) == io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT.arch }
+                .map { it.name }.sorted()
+        }
+        val made = item.flashDit
+        var dit by remember(item.id) { mutableStateOf(settings.flashDit.ifBlank { dits.firstOrNull().orEmpty() }) }
+        DimText("🔁 Re-render this song (no LM, same codes and seeds)" + (current?.let { ", now $it steps" } ?: "") +
+            (if (made.isNotBlank()) ", made with $made" else ""))
+        if (dits.size > 1) {
+            DimText("DiT for the re-render")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                dits.forEach { n -> Pill(n.removeSuffix(".gguf"), dit == n, { dit = n }) }
+            }
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(0, 4, 8, 16, 32, 50).forEach { n ->
                 Pill(if (n == 0) "Same steps" else "$n steps", false, {
@@ -254,7 +270,7 @@ private fun FlashLibrarySection(item: io.github.uni404x64.synthkit404.data.Libra
                         uiPrompt = item.uiPrompt,
                         uiTags = item.uiTags,
                     )
-                    app.queue.submit(req, flashReplay = replay)
+                    app.queue.submit(req, flashReplay = replay, flashDit = dit.takeIf { it.isNotBlank() && it != settings.flashDit })
                     Toast.makeText(context, "Flash re-render queued", Toast.LENGTH_SHORT).show()
                 })
             }

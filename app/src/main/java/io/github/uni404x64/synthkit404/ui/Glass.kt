@@ -137,34 +137,6 @@ fun GhostButton(
     }
 }
 
-/** Round corner button for the docked bars (44dp+ target). */
-@Composable
-fun CornerButton(label: String, active: Boolean, onClick: () -> Unit, badge: Int = 0) {
-    val p = LocalPalette.current
-    Box(contentAlignment = Alignment.TopEnd) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(if (active) p.accent.copy(alpha = 0.18f) else p.glass)
-                .border(1.dp, if (active) p.borderActive else p.border, CircleShape)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) { Text(label, fontSize = 20.sp) }
-        if (badge > 0) {
-            Box(
-                Modifier.size(18.dp).clip(CircleShape).background(p.accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    if (badge > 9) "9+" else badge.toString(),
-                    fontSize = 10.sp, color = if (p.light) Color.White else Color.Black, fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-    }
-}
-
 /** Selectable pill (mode bar, tags, toggles). */
 @Composable
 fun Pill(
@@ -251,11 +223,6 @@ fun GridRow(content: @Composable RowScope.() -> Unit) {
 fun DimText(text: String, modifier: Modifier = Modifier, mono: Boolean = false) {
     val p = LocalPalette.current
     Text(text, color = p.text2, fontSize = 13.sp, fontFamily = if (mono) Mono else null, modifier = modifier)
-}
-
-@Composable
-fun Tappable(modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(modifier.clickable(onClick = onClick)) { content() }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)

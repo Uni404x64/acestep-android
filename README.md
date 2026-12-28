@@ -4,10 +4,12 @@ Offline music generation on Android. One APK bundles
 [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (ACE-Step 1.5 in
 C++17/GGML) and talks to it over localhost HTTP. No Python, no PyTorch, no JNI.
 
-Status: **Phase 2**. Download the Mobile Fast Pack (3.5 GB) in Models, then
-describe a track in Create and hit Generate. Settings -> Diagnostics probes
-which backends (CPU, OpenCL, Vulkan) run on your phone. See
-[docs/PLAN.md](docs/PLAN.md).
+Pick a model pack in 📱 Phone → Models, describe a track in Create and hit
+Generate. Everything renders on the phone: CPU, OpenCL, Vulkan, or the
+Snapdragon Hexagon NPU where the app's probe finds one. Also in the box:
+Library with re-render and per-song logs, Cover / Repaint / Extend, LoRA,
+BYOB (paste JSON from any chatbot), a 2-5 song batch queue, and the optional
+ACE Music Flash engine for GGUFs you bring yourself.
 
 ## How it works
 
@@ -19,9 +21,11 @@ which backends (CPU, OpenCL, Vulkan) run on your phone. See
   `ProcessBuilder`, bound to `127.0.0.1`.
 - The Compose UI talks to it with plain HTTP (`/lm`, `/synth`, `/job`, ...).
   See [docs/api-notes.md](docs/api-notes.md).
+- Optional: `native/acemusic.cpp` (git submodule) builds `libam_server.so`
+  against the same ggml tree, for the ACE Music Flash engine.
 - Models (GGUF, MIT) download from
   [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF)
-  on first run (Phase 2).
+  when you pick them.
 
 ## Requirements
 
@@ -41,7 +45,7 @@ Without them the APK is signed with a debug key that CI keeps cached.
 Locally:
 
 ```bash
-git clone --recurse-submodules https://github.com/Uni404x64/acestep-android
+git clone --recurse-submodules https://github.com/Uni404x64/ace-step-mobile
 export ANDROID_NDK_HOME=/path/to/ndk/r27c
 ENABLE_VULKAN=0 ENABLE_OPENCL=0 bash native/build-android.sh   # CPU only
 mkdir -p app/src/main/jniLibs/arm64-v8a

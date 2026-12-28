@@ -72,6 +72,8 @@ data class GenJob(
     val engine: String = "acestep",
     /** Flash re-render: the saved replay request (no LM pass). */
     val flashReplay: JsonObject? = null,
+    /** Flash re-render on another DiT file (another quant), for this job only. */
+    val flashDit: String? = null,
 )
 
 /**
@@ -112,12 +114,12 @@ class GenerationQueue(
 
     fun submit(
         request: CreateRequest, backendOverride: Backend? = null, preset: JsonObject? = null,
-        flashReplay: JsonObject? = null, engineOverride: String? = null,
+        flashReplay: JsonObject? = null, engineOverride: String? = null, flashDit: String? = null,
     ): Long {
         val id = ids.incrementAndGet()
         val backend = backendOverride ?: settings.value.backend
         val eng = engineOverride ?: if (flashReplay != null) io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC else settings.value.engineType
-        _jobs.update { it + GenJob(id, request, GenState.Queued, backend, preset, eng, flashReplay) }
+        _jobs.update { it + GenJob(id, request, GenState.Queued, backend, preset, eng, flashReplay, flashDit?.ifBlank { null }) }
         channel.trySend(id)
         return id
     }
@@ -138,12 +140,12 @@ class GenerationQueue(
     /** Retry on a specific backend (e.g. OpenCL after an NPU failure) and make it the default. */
     fun retryOn(job: GenJob, backend: Backend) {
         settings.update { it.copy(backend = backend) }
-        submit(job.request, backend)
+        submit(job.request, backend, job.preset, job.flashReplay, job.engine, job.flashDit)
     }
 
     fun retry(job: GenJob, onCpu: Boolean) {
         if (onCpu) settings.update { it.copy(backend = Backend.CPU) }
-        submit(job.request, if (onCpu) Backend.CPU else null, job.preset, job.flashReplay, job.engine)
+        submit(job.request, if (onCpu) Backend.CPU else null, job.preset, job.flashReplay, job.engine, job.flashDit)
     }
 
     /**
@@ -218,11 +220,19 @@ class GenerationQueue(
             if (job.backend != settings.value.backend) settings.update { it.copy(backend = job.backend) }
             if (job.engine != settings.value.engineType) settings.update { it.copy(engineType = job.engine) }
             setState(id, GenState.Running("Starting engine", null, started))
-            val client = engine.ensureRunning()
             if (job.engine == io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC) {
-                runFlash(job, client, started)
+                // A re-render on another DiT quant swaps the file for this job only.
+                val keep = settings.value.flashDit
+                val swap = job.flashDit != null && job.flashDit != keep
+                if (swap) settings.update { it.copy(flashDit = job.flashDit!!) }
+                try {
+                    runFlash(job, engine.ensureRunning(), started)
+                } finally {
+                    if (swap) settings.update { it.copy(flashDit = keep) }
+                }
                 return
             }
+            val client = engine.ensureRunning()
             val s = settings.value
             // DiT only: the Skip-LM switch, or a source-audio task (cover /
             // repaint / extend), which conditions on the source, not LM codes.
@@ -532,6 +542,8 @@ class GenerationQueue(
             FlashEngine.planValue(plan, "keyscale")?.let { put("keyscale", it) }
             FlashEngine.planValue(plan, "duration")?.toDoubleOrNull()?.let { put("duration", it) }
             put("seed", seed)
+            if (s.flashDit.isNotBlank()) put("flash_dit", s.flashDit)
+            put("steps", (body["steps"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: req.steps)
         }
         val track = saveTrack(req, body, null, Part(audio.contentType, "audio", audio.body), latent, job.backend, took, extra)
         replay?.let { runCatching { File(track.dir, FlashEngine.REPLAY_FILE).writeText(it.toString()) } }

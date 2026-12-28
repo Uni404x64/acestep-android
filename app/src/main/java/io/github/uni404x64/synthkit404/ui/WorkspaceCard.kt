@@ -370,6 +370,7 @@ fun WorkspaceCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("🍺 BYOB", onClick = { openOverlay(Overlay.BYOB) }, modifier = Modifier.weight(1f))
+                GhostButton("🧺 Batch", onClick = { openOverlay(Overlay.BATCH) }, modifier = Modifier.weight(1f))
                 if (!flashOn) GhostButton(
                     if (formatting) "Formatting..." else "✨ Format",
                     onClick = { format() },

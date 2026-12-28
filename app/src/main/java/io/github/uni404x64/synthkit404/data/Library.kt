@@ -32,6 +32,8 @@ data class LibraryItem(
     /** ACE Music Flash: the replay request (plan, score, music codes, both seeds). */
     val flashReplay: JsonObject? = null,
     val engine: String = "acestep",
+    /** Flash: the DiT file the song was rendered with. */
+    val flashDit: String = "",
 ) {
     val isFlash: Boolean get() = engine == "acemusic"
     val flashPlan: String get() = flashReplay?.str("plan").orEmpty()
@@ -173,6 +175,7 @@ class LibraryStore(private val dir: () -> File) {
             stage1 = stage1,
             flashReplay = replay,
             engine = meta.str("engine") ?: "acestep",
+            flashDit = meta.str("flash_dit").orEmpty(),
         )
     }
 }

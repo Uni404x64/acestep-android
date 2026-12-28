@@ -123,6 +123,7 @@ enum class Overlay(val title: String, val fromTop: Boolean, val fullScreen: Bool
     CUSTOMIZE("🎨  Customize", fromTop = true),
     TAGS("🏷  Tags", fromTop = false),
     BYOB("🍺  Bring Your Own Bot", fromTop = false),
+    BATCH("🧺  Batch queue", fromTop = false),
 }
 
 // The v8 WebUI's trash talk, shown on the Generate button from the 5th render.
@@ -257,6 +258,7 @@ private fun OverlayContent(o: Overlay, open: (Overlay?) -> Unit) {
         Overlay.CUSTOMIZE -> CustomizePanel()
         Overlay.TAGS -> TagsSheet(onDone = { open(null) })
         Overlay.BYOB -> ByobSheet(onClose = { open(null) })
+        Overlay.BATCH -> BatchSheet(onClose = { open(null) })
     }
 }
 

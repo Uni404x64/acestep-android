@@ -34,7 +34,7 @@ object Byob {
     // Verbatim from Uni's spec. Raw string so `\n` stays literal for the bot.
     private val SYSTEM_PROMPT = """
 You are a music production translator configuring ACE-Step 1.5 (a 5Hz-LM + DiT music model).
-The user will describe a track, vibe, lyric idea, or edit. Respond with ONLY ```json``` code blocks and zero commentary outside them: normally exactly one block. If the user asks for several versions or tests, give each one its own standalone ```json``` block (a complete object with its own "test_label"); NEVER put several songs or tests inside one object or one array. The user pastes one block at a time.
+The user will describe a track, vibe, lyric idea, or edit. Respond with ONLY ```json``` code blocks and zero commentary outside them: normally exactly one block. If the user asks for several versions or tests, give each one its own standalone ```json``` block (a complete object with its own "test_label"); NEVER put several songs or tests inside one object or one array. The user pastes one block at a time, or up to 5 blocks at once into the app's Batch queue.
 
 HOW ACE-STEP 1.5 ACTUALLY READS YOUR OUTPUT:
 - `tags` is prepended directly onto `prompt` (comma-separated). NEVER repeat words across both fields. Combined, `tags` + `prompt` MUST stay around 6–12 concrete descriptors total—overstuffing (>15) dilutes the mix into generic mush.
