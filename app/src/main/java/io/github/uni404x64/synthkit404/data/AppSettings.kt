@@ -38,7 +38,39 @@ data class EngineSettings(
     val skipLm: Boolean = false,
     /** Debug: extra KEY=VALUE env vars for ace-server (GGML_* / ACE_* only), e.g. GGML_VK_DISABLE_FUSION=1. */
     val extraEnv: String = "",
+    // ---- Engine choice. "acestep" = ACE-Step 1.5 (built in, default), "acemusic" = ACE Music Flash
+    // (acemusic.cpp am-server, user-supplied GGUFs). Flash keeps its own fields below, so switching
+    // engines never overwrites the other one's settings.
+    val engineType: String = ENGINE_ACESTEP,
+    /** Flash GGUF file names in the model folder ("" = the first one found for that slot). */
+    val flashLm: String = "",
+    val flashDit: String = "",
+    val flashDecoder: String = "",
+    /** --low-vram: one model resident at a time (no streaming). */
+    val flashLowVram: Boolean = true,
+    val flashVaeChunk: Int = 64,
+    val flashVaeOverlap: Int = 16,
+    /** "same" (the backend above) or "cpu", per stage. */
+    val flashLmDevice: String = "same",
+    val flashDecoderDevice: String = "cpu",
+    /** Have the LM write an ABC score between its plan and the music codes. */
+    val flashAbc: Boolean = false,
+    /** Frames a DiT window renders again: 12, 16 or 32. */
+    val flashRedo: Int = 16,
+    /** LM token seed; -1 = the same as the song's seed. */
+    val flashLmSeed: Long = -1,
 ) {
+    val isFlash: Boolean get() = engineType == ENGINE_ACEMUSIC
+
+    /** VAE tiles of the engine in use. */
+    val activeVaeChunk: Int get() = if (isFlash) flashVaeChunk else vaeChunk
+    val activeVaeOverlap: Int get() = if (isFlash) flashVaeOverlap else vaeOverlap
+
+    companion object {
+        const val ENGINE_ACESTEP = "acestep"
+        const val ENGINE_ACEMUSIC = "acemusic"
+    }
+
     /**
      * The Hexagon setup Uni verified on the S25 (T14: a 2:30 song in 171 s):
      * everything on HTP0 incl. the VAE and the LM, flash attention on, no clamp,
@@ -101,6 +133,19 @@ class AppSettings(context: Context) {
             noBatchCfg = prefs.getBoolean("no_batch_cfg", d.noBatchCfg),
             skipLm = prefs.getBoolean("skip_lm", d.skipLm),
             extraEnv = prefs.getString("extra_env", "") ?: "",
+            engineType = prefs.getString("engine_type", null)
+                ?.takeIf { it == EngineSettings.ENGINE_ACEMUSIC } ?: EngineSettings.ENGINE_ACESTEP,
+            flashLm = prefs.getString("flash_lm", "") ?: "",
+            flashDit = prefs.getString("flash_dit", "") ?: "",
+            flashDecoder = prefs.getString("flash_decoder", "") ?: "",
+            flashLowVram = prefs.getBoolean("flash_low_vram", d.flashLowVram),
+            flashVaeChunk = prefs.getInt("flash_vae_chunk", d.flashVaeChunk),
+            flashVaeOverlap = prefs.getInt("flash_vae_overlap", d.flashVaeOverlap),
+            flashLmDevice = prefs.getString("flash_lm_device", null)?.takeIf { it == "cpu" || it == "same" } ?: d.flashLmDevice,
+            flashDecoderDevice = prefs.getString("flash_decoder_device", null)?.takeIf { it == "cpu" || it == "same" } ?: d.flashDecoderDevice,
+            flashAbc = prefs.getBoolean("flash_abc", d.flashAbc),
+            flashRedo = prefs.getInt("flash_redo", d.flashRedo).takeIf { it in setOf(12, 16, 32) } ?: d.flashRedo,
+            flashLmSeed = prefs.getLong("flash_lm_seed", d.flashLmSeed),
         )
     }
 
@@ -149,6 +194,18 @@ class AppSettings(context: Context) {
             .putBoolean("no_batch_cfg", s.noBatchCfg)
             .putBoolean("skip_lm", s.skipLm)
             .putString("extra_env", s.extraEnv)
+            .putString("engine_type", s.engineType)
+            .putString("flash_lm", s.flashLm)
+            .putString("flash_dit", s.flashDit)
+            .putString("flash_decoder", s.flashDecoder)
+            .putBoolean("flash_low_vram", s.flashLowVram)
+            .putInt("flash_vae_chunk", s.flashVaeChunk)
+            .putInt("flash_vae_overlap", s.flashVaeOverlap)
+            .putString("flash_lm_device", s.flashLmDevice)
+            .putString("flash_decoder_device", s.flashDecoderDevice)
+            .putBoolean("flash_abc", s.flashAbc)
+            .putInt("flash_redo", s.flashRedo)
+            .putLong("flash_lm_seed", s.flashLmSeed)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }

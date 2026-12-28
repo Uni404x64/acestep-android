@@ -1,5 +1,14 @@
 package io.github.uni404x64.synthkit404.ui
 
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilterChip
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import io.github.uni404x64.synthkit404.data.EngineSettings
 import io.github.uni404x64.synthkit404.engine.NpuCheck
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.RadioButton
@@ -87,6 +96,31 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
     ) {
 
         item {
+            Panel("Music engine") {
+                val engines = listOf(EngineSettings.ENGINE_ACESTEP to "ACE-Step 1.5", EngineSettings.ENGINE_ACEMUSIC to "ACE Music Flash")
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    engines.forEachIndexed { i, (id, label) ->
+                        SegmentedButton(
+                            selected = s.engineType == id,
+                            onClick = { app.settings.update { it.copy(engineType = id) } },
+                            shape = SegmentedButtonDefaults.itemShape(i, engines.size),
+                        ) { Text(label) }
+                    }
+                }
+                Text(
+                    if (s.isFlash) "ACE Music Flash runs through acemusic.cpp with GGUFs you bring (LM, DiT, audio decoder). " +
+                        "Text and lyrics to music only: no Format, Cover, Repaint, Extend, LoRA or two-stage draft."
+                    else "ACE-Step 1.5 is the built-in engine, with the models from Models.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (s.isFlash) FlashAttribution()
+            }
+        }
+
+        if (s.isFlash) item { FlashPanel(s) }
+
+        item {
             Panel("Engine backend") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     selectable.forEachIndexed { i, b ->
@@ -122,6 +156,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!s.isFlash) {
                 Text("Audio decoder (VAE) runs on", style = MaterialTheme.typography.bodyMedium)
                 val vaeChoices = remember(selectable) {
                     VaeDevice.entries.filter { it != VaeDevice.VULKAN || selectable.contains(Backend.VULKAN) }
@@ -163,6 +198,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                }
                 KeyValue("Engine", engineText(engine))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { scope.launch { app.engine.kill() } }) { Text("Stop engine") }
@@ -267,6 +303,18 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(6.dp))
+                if (s.isFlash) {
+                    NumberRow(
+                        "Decoder tile", s.flashVaeChunk, "Tile overlap", s.flashVaeOverlap,
+                        onA = { v -> app.settings.update { it.copy(flashVaeChunk = v.coerceIn(16, 2048)) } },
+                        onB = { v -> app.settings.update { it.copy(flashVaeOverlap = v.coerceIn(0, 256)) } },
+                    )
+                    TextButton(onClick = { app.settings.update { it.copy(flashVaeChunk = 64, flashVaeOverlap = 16) } }) {
+                        Text("Reset Flash tiles to 64 / 16")
+                    }
+                    Text("Keep the overlap at 16 or more: less degrades the audio. These are Flash's own; ACE-Step keeps ${s.vaeChunk} / ${s.vaeOverlap}.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
                 NumberRow(
                     "VAE chunk", s.vaeChunk, "VAE overlap", s.vaeOverlap,
                     onA = { v -> app.settings.update { it.copy(vaeChunk = v.coerceIn(16, 2048)) } },
@@ -275,6 +323,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                 TextButton(onClick = {
                     app.settings.update { it.copy(vaeChunk = EngineDefaults.VAE_CHUNK, vaeOverlap = EngineDefaults.VAE_OVERLAP) }
                 }) { Text("Reset VAE to ${EngineDefaults.VAE_CHUNK} / ${EngineDefaults.VAE_OVERLAP}") }
+                }
             }
         }
 
@@ -424,4 +473,122 @@ fun precisionLabel(key: String): String = when (key) {
     "fp16" -> "FP16 everywhere"
     "int8" -> "INT8"
     else -> key
+}
+
+/**
+ * ACE Music Flash: the three GGUF slots (found by general.architecture in the
+ * model folder, any quant), the import picker, and Flash's own launch options.
+ */
+@Composable
+private fun FlashPanel(s: EngineSettings) {
+    val app = SynthKitApp.instance
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var report by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<java.io.File?>(null) }
+    val files = remember(tick, s.sharedModelDir) {
+        app.models.localModels().map { it to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        busy = "Importing ${uris.size} file(s)..."
+        scope.launch {
+            report = FlashImport.import(context, uris) { busy = it }
+            busy = null
+            tick++
+        }
+    }
+    Panel("ACE Music Flash models") {
+        Text(
+            "Bring your own GGUFs: one language model, one DiT and one audio decoder. They're found by what's inside " +
+                "(general.architecture), whatever the file is called. Weights are not included and have their own license.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.entries.forEach { slot ->
+            val of = files.filter { it.second == slot.arch }.map { it.first }
+            val chosen = when (slot) {
+                io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM -> s.flashLm
+                io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT -> s.flashDit
+                io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER -> s.flashDecoder
+            }
+            val active = of.firstOrNull { it.name == chosen }?.name ?: of.map { it.name }.sorted().firstOrNull()
+            Text((if (active != null) "✓ " else "✗ ") + slot.label, style = MaterialTheme.typography.labelLarge,
+                color = if (active != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+            if (of.isEmpty()) Text("None in the model folder yet.", style = MaterialTheme.typography.bodySmall)
+            of.forEach { m ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                        selected = m.name == active,
+                        onClick = {
+                            app.settings.update {
+                                when (slot) {
+                                    io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM -> it.copy(flashLm = m.name)
+                                    io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT -> it.copy(flashDit = m.name)
+                                    io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER -> it.copy(flashDecoder = m.name)
+                                }
+                            }
+                        },
+                        label = { Text("${m.name.removeSuffix(".gguf")} (${formatBytes(m.size)})") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { pendingDelete = m.file }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete ${m.name}", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            if (slot == io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM) {
+                Text("Q5_K_M or better is advised for the LM.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Button(onClick = { importer.launch(arrayOf("*/*")) }, enabled = busy == null, modifier = Modifier.fillMaxWidth()) {
+            Text(busy ?: "Import GGUFs")
+        }
+        Text(
+            "Moves the files into the model folder (copies and removes the original when Android won't move it), " +
+                "so a 4 GB set isn't stored twice.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        report?.let { r ->
+            Text(r, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { report = null }) { Text("Dismiss") }
+        }
+        ToggleRow("Low VRAM (--low-vram, one model at a time)", s.flashLowVram) { v ->
+            app.settings.update { it.copy(flashLowVram = v) }
+        }
+        Text("LM runs on", style = MaterialTheme.typography.bodyMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            listOf("same" to "Same as engine", "cpu" to "CPU").forEachIndexed { i, (id, label) ->
+                SegmentedButton(selected = s.flashLmDevice == id, onClick = { app.settings.update { it.copy(flashLmDevice = id) } },
+                    shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+            }
+        }
+        Text("Audio decoder runs on", style = MaterialTheme.typography.bodyMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            listOf("cpu" to "CPU", "same" to "Same as engine").forEachIndexed { i, (id, label) ->
+                SegmentedButton(selected = s.flashDecoderDevice == id, onClick = { app.settings.update { it.copy(flashDecoderDevice = id) } },
+                    shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+            }
+        }
+        Text("The decoder leans on sin, so CPU is the default. Both are there for A/B tests.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ToggleRow("Write an ABC score (abc)", s.flashAbc) { v -> app.settings.update { it.copy(flashAbc = v) } }
+        FlashAttribution()
+    }
+    pendingDelete?.let { f ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete this model?") },
+            text = { Text("${f.name}\nFrees ${formatBytes(f.length())}.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    scope.launch { deleteModel(context, f.name) { tick++ } }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+        )
+    }
 }

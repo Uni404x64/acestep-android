@@ -33,6 +33,12 @@ object EngineByob {
         val backends: List<Backend>,
         val ditModels: List<String> = emptyList(),
         val lmModels: List<String> = emptyList(),
+        /** ACE Music Flash GGUFs on the phone, by slot. */
+        val flashLm: List<String> = emptyList(),
+        val flashDit: List<String> = emptyList(),
+        val flashDecoder: List<String> = emptyList(),
+        /** Whether this build carries am-server. */
+        val flash: Boolean = false,
     )
 
     class Applied(val settings: EngineSettings, val changed: List<String>, val ignored: List<String>, val label: String?)
@@ -61,7 +67,7 @@ ENGINE FIELDS (inside "engine"):
   * ACE_VAE_WEIGHTS=f16 or f32 : force the CPU VAE conv weight type (f32 is the faster CPU path).
   * GGML_VK_SERIALIZE_SUBMISSIONS=1, GGML_VK_MAX_NODES_PER_SUBMIT=<n>, GGML_VK_DISABLE_FUSION=1, GGML_VK_DISABLE_F16=1 : Vulkan debugging.
   * Do NOT set ACE_STAGE_DEVICES here; the app builds it from vae_device and lm_on_cpu.
-%MODELS%- Use only the values listed; the app rejects anything else and tells the user what it rejected and why. Booleans are true/false, numbers are numbers.
+%MODELS%%FLASH%- Use only the values listed; the app rejects anything else and tells the user what it rejected and why. Booleans are true/false, numbers are numbers.
 """.trim()
 
     private const val STATE_HEADER = "\n\nENGINE SETTINGS ON THE PHONE WHEN THIS PROMPT WAS COPIED:\n"
@@ -82,12 +88,19 @@ ENGINE FIELDS (inside "engine"):
             if (opts.ditModels.isNotEmpty()) append("- \"dit_model\": one of ${opts.ditModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
             if (opts.lmModels.isNotEmpty()) append("- \"lm_model\": one of ${opts.lmModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
         }
-        val head = APPENDIX.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon).replace("%MODELS%", models)
-        return "\n\n" + head + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(current, Backend.HEXAGON in opts.backends))
+        val flash = if (!opts.flash) "" else buildString {
+            append("- \"engine_type\": \"acestep\" (ACE-Step 1.5, built in) or \"acemusic\" (ACE Music Flash via acemusic.cpp). Flash is text + lyrics to music only, its LM writes 25 music codes per second, and the fields below apply to it; vae_chunk / vae_overlap set the tiles of whichever engine is in use (Flash default 64 / 16, keep the overlap at 16 or more).\n")
+            append("- Flash only: \"low_vram\" (bool, one model resident at a time), \"lm_device\" (\"same\" | \"cpu\"), \"decoder_device\" (\"cpu\" | \"same\"; the decoder is sin-heavy, CPU is the default), \"abc\" (bool, the LM writes an ABC score first), \"redo\" (12, 16 or 32), \"lm_seed\" (int, -1 = same as seed).\n")
+            if (opts.flashLm.isNotEmpty()) append("- \"flash_lm_model\": one of ${opts.flashLm.joinToString(", ") { "\"$it\"" }}.\n")
+            if (opts.flashDit.isNotEmpty()) append("- \"flash_dit_model\": one of ${opts.flashDit.joinToString(", ") { "\"$it\"" }}.\n")
+            if (opts.flashDecoder.isNotEmpty()) append("- \"flash_decoder_model\": one of ${opts.flashDecoder.joinToString(", ") { "\"$it\"" }}.\n")
+        }
+        val head = APPENDIX.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon).replace("%MODELS%", models).replace("%FLASH%", flash)
+        return "\n\n" + head + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(current, Backend.HEXAGON in opts.backends, opts.flash))
     }
 
     /** The engine fields with their current values, as the bot should write them. */
-    fun snapshot(s: EngineSettings, hexagon: Boolean = true): JsonObject = buildJsonObject {
+    fun snapshot(s: EngineSettings, hexagon: Boolean = true, flash: Boolean = false): JsonObject = buildJsonObject {
         put("backend", s.backend.id)
         put("threads", s.threads)
         put("vae_device", s.vaeDevice.id)
@@ -107,12 +120,26 @@ ENGINE FIELDS (inside "engine"):
         put("extra_env", s.extraEnv)
         put("dit_model", s.ditModel)
         put("lm_model", s.lmModel)
+        if (flash) {
+            put("engine_type", s.engineType)
+            put("low_vram", s.flashLowVram)
+            put("lm_device", s.flashLmDevice)
+            put("decoder_device", s.flashDecoderDevice)
+            put("abc", s.flashAbc)
+            put("redo", s.flashRedo)
+            put("lm_seed", s.flashLmSeed)
+            put("flash_lm_model", s.flashLm)
+            put("flash_dit_model", s.flashDit)
+            put("flash_decoder_model", s.flashDecoder)
+        }
     }
 
     val ENGINE_KEYS = setOf(
         "backend", "threads", "vaedevice", "vaechunk", "vaeoverlap", "lmoncpu", "skiplm", "noflashattention",
         "nofa", "clampfp16", "nobatchcfg", "hexagonprecision", "precision", "hexagonpowermode", "powermode",
         "hexagonhostbuf", "hostbuf", "hexagonopfilter", "opfilter", "extraenv", "env", "ditmodel", "lmmodel", "reset",
+        "enginetype", "lowvram", "lmdevice", "decoderdevice", "flashlmmodel", "flashditmodel", "flashdecodermodel",
+        "lmseed", "abc", "redo",
     )
 
     fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
@@ -165,7 +192,8 @@ ENGINE FIELDS (inside "engine"):
         prim("reset")?.let { p ->
             if (bool(p) == true) {
                 val d = EngineSettings()
-                s = d.copy(sharedModelDir = s.sharedModelDir, packId = s.packId, lmModel = s.lmModel, ditModel = s.ditModel)
+                s = d.copy(sharedModelDir = s.sharedModelDir, packId = s.packId, lmModel = s.lmModel, ditModel = s.ditModel,
+                    flashLm = s.flashLm, flashDit = s.flashDit, flashDecoder = s.flashDecoder)
                 changed += "reset to defaults"
             }
         }
@@ -174,14 +202,34 @@ ENGINE FIELDS (inside "engine"):
             val b = opts.backends.firstOrNull { it.id == v || it.name.lowercase() == v || (v == "npu" && it == Backend.HEXAGON) || (v == "htp0" && it == Backend.HEXAGON) }
             if (b != null) s = s.copy(backend = b) else ignored += "backend \"$v\" (this build has ${opts.backends.joinToString { it.id }})"
         }
+        prim("engine_type", "engine")?.let { p ->
+            when (str(p).lowercase()) {
+                "acestep", "ace-step", "acestep15", "ace_step" -> s = s.copy(engineType = EngineSettings.ENGINE_ACESTEP)
+                "acemusic", "flash", "ace-music", "ace_music" ->
+                    if (opts.flash) s = s.copy(engineType = EngineSettings.ENGINE_ACEMUSIC)
+                    else ignored += "engine_type \"acemusic\" (not in this build)"
+                else -> ignored += "engine_type \"${str(p)}\" (acestep or acemusic)"
+            }
+        }
         prim("threads")?.let { p -> int(p)?.let { s = s.copy(threads = it.coerceIn(1, 8)) } ?: run { ignored += "threads" } }
         prim("vae_device", "vae")?.let { p ->
             val d = VaeDevice.of(str(p).lowercase())
             if (d != null && (d != VaeDevice.VULKAN || Backend.VULKAN in opts.backends)) s = s.copy(vaeDevice = d)
             else ignored += "vae_device \"${str(p)}\""
         }
-        prim("vae_chunk")?.let { p -> int(p)?.let { s = s.copy(vaeChunk = it.coerceIn(16, 2048)) } ?: run { ignored += "vae_chunk" } }
-        prim("vae_overlap")?.let { p -> int(p)?.let { s = s.copy(vaeOverlap = it.coerceIn(0, 256)) } ?: run { ignored += "vae_overlap" } }
+        // VAE tiles belong to the engine in use (after engine_type above): each engine keeps its own.
+        prim("vae_chunk")?.let { p -> int(p)?.let { v -> s = if (s.isFlash) s.copy(flashVaeChunk = v.coerceIn(16, 2048)) else s.copy(vaeChunk = v.coerceIn(16, 2048)) } ?: run { ignored += "vae_chunk" } }
+        prim("vae_overlap")?.let { p -> int(p)?.let { v -> s = if (s.isFlash) s.copy(flashVaeOverlap = v.coerceIn(0, 256)) else s.copy(vaeOverlap = v.coerceIn(0, 256)) } ?: run { ignored += "vae_overlap" } }
+        fun device(names: Array<String>, set: (String) -> Unit) {
+            prim(*names)?.let { p ->
+                val v = str(p).lowercase()
+                if (v == "same" || v == "cpu") set(v) else ignored += "${names.first()} \"$v\" (same or cpu)"
+            }
+        }
+        device(arrayOf("lm_device")) { s = s.copy(flashLmDevice = it) }
+        device(arrayOf("decoder_device")) { s = s.copy(flashDecoderDevice = it) }
+        prim("redo")?.let { p -> int(p)?.takeIf { it in setOf(12, 16, 32) }?.let { s = s.copy(flashRedo = it) } ?: run { ignored += "redo (12, 16 or 32)" } }
+        prim("lm_seed")?.let { p -> str(p).toDoubleOrNull()?.let { s = s.copy(flashLmSeed = it.toLong().coerceAtLeast(-1)) } ?: run { ignored += "lm_seed" } }
         fun flag(names: Array<String>, set: (Boolean) -> Unit) {
             prim(*names)?.let { p -> bool(p)?.let(set) ?: run { ignored += names.first() } }
         }
@@ -190,6 +238,8 @@ ENGINE FIELDS (inside "engine"):
         flag(arrayOf("no_flash_attention", "no_fa")) { s = s.copy(noFlashAttention = it) }
         flag(arrayOf("clamp_fp16")) { s = s.copy(clampFp16 = it) }
         flag(arrayOf("no_batch_cfg")) { s = s.copy(noBatchCfg = it) }
+        flag(arrayOf("low_vram")) { s = s.copy(flashLowVram = it) }
+        flag(arrayOf("abc")) { s = s.copy(flashAbc = it) }
         prim("hexagon_precision", "precision")?.let { p ->
             val v = str(p).lowercase()
             if (v in EngineDefaults.HEXAGON_PRECISIONS) s = s.copy(hexagonPrecision = v) else ignored += "hexagon_precision \"$v\""
@@ -219,6 +269,9 @@ ENGINE FIELDS (inside "engine"):
         }
         model(arrayOf("dit_model", "dit"), opts.ditModels) { s = s.copy(ditModel = it) }
         model(arrayOf("lm_model", "lm"), opts.lmModels) { s = s.copy(lmModel = it) }
+        model(arrayOf("flash_lm_model"), opts.flashLm) { s = s.copy(flashLm = it) }
+        model(arrayOf("flash_dit_model"), opts.flashDit) { s = s.copy(flashDit = it) }
+        model(arrayOf("flash_decoder_model"), opts.flashDecoder) { s = s.copy(flashDecoder = it) }
         keys.keys.filter { it !in ENGINE_KEYS && it !in setOf("vae", "dit", "lm") }.forEach { ignored += "${keys[it]} (unknown)" }
 
         changed += diff(current, s)
@@ -243,6 +296,17 @@ ENGINE FIELDS (inside "engine"):
         if (a.extraEnv != b.extraEnv) add("extra env \"${b.extraEnv}\"")
         if (a.ditModel != b.ditModel) add("DiT ${b.ditModel.ifEmpty { "auto" }}")
         if (a.lmModel != b.lmModel) add("LM ${b.lmModel.ifEmpty { "auto" }}")
+        if (a.engineType != b.engineType) add("engine ${b.engineType}")
+        if (a.flashVaeChunk != b.flashVaeChunk || a.flashVaeOverlap != b.flashVaeOverlap) add("Flash tiles ${b.flashVaeChunk}/${b.flashVaeOverlap}")
+        if (a.flashLowVram != b.flashLowVram) add("low VRAM ${onOff(b.flashLowVram)}")
+        if (a.flashLmDevice != b.flashLmDevice) add("Flash LM on ${b.flashLmDevice}")
+        if (a.flashDecoderDevice != b.flashDecoderDevice) add("Flash decoder on ${b.flashDecoderDevice}")
+        if (a.flashAbc != b.flashAbc) add("ABC score ${onOff(b.flashAbc)}")
+        if (a.flashRedo != b.flashRedo) add("redo ${b.flashRedo}")
+        if (a.flashLmSeed != b.flashLmSeed) add("lm_seed ${b.flashLmSeed}")
+        if (a.flashLm != b.flashLm) add("Flash LM ${b.flashLm.ifEmpty { "auto" }}")
+        if (a.flashDit != b.flashDit) add("Flash DiT ${b.flashDit.ifEmpty { "auto" }}")
+        if (a.flashDecoder != b.flashDecoder) add("Flash decoder ${b.flashDecoder.ifEmpty { "auto" }}")
     }
 
     private fun onOff(v: Boolean) = if (v) "on" else "off"

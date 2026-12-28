@@ -175,10 +175,16 @@ fun engineByobOptions(context: Context): EngineByob.Options {
     val backends = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN) +
         listOfNotNull(Backend.HEXAGON.takeIf { io.github.uni404x64.synthkit404.engine.NpuCheck.available })
     val local = app.models.localModels()
+    val arch = local.associate { it.name to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
+    fun flashOf(slot: io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot) = arch.filterValues { it == slot.arch }.keys.sorted()
     return EngineByob.Options(
         backends = backends,
         ditModels = local.filter { it.role == ModelRole.DIT }.map { it.name },
         lmModels = local.filter { it.role == ModelRole.LM }.map { it.name },
+        flashLm = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM),
+        flashDit = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT),
+        flashDecoder = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER),
+        flash = EngineEnv.flashBinary(context).exists(),
     )
 }
 

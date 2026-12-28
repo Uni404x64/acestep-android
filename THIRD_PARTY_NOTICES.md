@@ -32,6 +32,24 @@ Notices).
   server listens on 127.0.0.1 only), but it is in the binary. Its runtime
   dependencies are listed under "Embedded web UI" below.
 
+### acemusic.cpp (optional ACE Music Flash engine)
+- Upstream: https://github.com/ServeurpersoCom/acemusic.cpp
+- License: MIT — Copyright (c) 2023-2026 The acemusic.cpp authors
+- Shipped as: `libam_server.so` (the `am-server` executable), built against the
+  same ggml tree as acestep.cpp. One small local patch (`native/patches-acemusic/`,
+  MIT) adds the thread count, backend folder and CPU-stage switches.
+- Adapted reference code in `src/` is under the Apache License 2.0 (upstream file
+  `src/ACE-Music-V1-Flash.LICENSE`); its full text is in section 5.
+- The language detector (`src/langid.h`) ports the classifier of langid.py
+  (Copyright (c) 2011 Marco Lui, BSD 2-Clause) with the model of py3langid 0.3.0
+  (Copyright (c) 2021 Adrien Barbaresi, BSD 3-Clause); its tables live in the
+  user's DiT GGUF. BSD texts are in section 5.
+- Also embedded: acemusic.cpp's prebuilt web UI bundle (Svelte, @lucide/svelte,
+  yaml, vite-plugin-singlefile), never served or shown by SynthKit 404.
+- Model by ACE Music (https://acemusic.ai). Flash weights are not included and
+  have their own license (ACE Music v1 Flash Community License Agreement); the
+  user brings them.
+
 ### ggml
 - Upstream: https://github.com/ggml-org/ggml (pinned as a submodule of acestep.cpp)
 - License: MIT — Copyright (c) 2023-2026 The ggml authors
@@ -158,6 +176,12 @@ Downloaded at runtime from https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF
 | `acestep-5Hz-lm-*` (0.6B / 1.7B / 4B LM) | ACE-Step 1.5, Qwen3-based | MIT (as published by ACE-Step) |
 | `Qwen3-Embedding-0.6B-*` text encoder | Qwen/Qwen3-Embedding-0.6B (https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | **Apache 2.0** (not MIT) — Copyright (c) Alibaba Cloud / Qwen Team |
 
+**ACE Music Flash (optional engine):** no Flash weights are included or downloaded
+by the app. Users import their own `lm`, `dit` and `decoder` GGUFs; those weights
+are under ACE Music's own license (ACE Music v1 Flash Community License Agreement,
+https://huggingface.co/ACE-Music/ACE-Music-V1-Flash). Model by ACE Music,
+https://acemusic.ai.
+
 Audio you generate with these models is subject to the model licenses and to the
 law where you use it; SynthKit 404 makes no claim on it.
 
@@ -165,7 +189,7 @@ law where you use it; SynthKit 404 makes no claim on it.
 
 ## 5. Full license texts
 
-### MIT License (acestep.cpp, ggml, cpp-httplib, yyjson, Svelte, clsx, esm-env, devalue, ACE-Step 1.5, SynthKit 404)
+### MIT License (acestep.cpp, acemusic.cpp, ggml, cpp-httplib, yyjson, Svelte, clsx, esm-env, devalue, ACE-Step 1.5, SynthKit 404)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this
 software and associated documentation files (the "Software"), to deal in the Software
@@ -197,7 +221,7 @@ CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA
 PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-### Apache License 2.0 (AndroidX, Compose, Media3, Kotlin, kotlinx, OkHttp, Okio, Khronos headers, Qwen3-Embedding; with LLVM Exceptions for libc++)
+### Apache License 2.0 (acemusic.cpp adapted reference code, AndroidX, Compose, Media3, Kotlin, kotlinx, OkHttp, Okio, Khronos headers, Qwen3-Embedding; with LLVM Exceptions for libc++)
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use these
 files except in compliance with the License. You may obtain a copy of the License at
@@ -224,3 +248,54 @@ entirety and only with respect to the Combined Software.
 
 The author(s) have dedicated all copyright and related and neighboring rights to
 minimp3 to the public domain worldwide (https://creativecommons.org/publicdomain/zero/1.0/).
+
+### BSD 2-Clause License (langid.py)
+
+Copyright (c) 2011 Marco Lui. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+### BSD 3-Clause License (py3langid)
+
+Copyright (c) 2021 Adrien Barbaresi. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -1,5 +1,7 @@
 package io.github.uni404x64.synthkit404.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.mutableIntStateOf
@@ -171,6 +173,7 @@ fun LibraryPanel(onReapplied: () -> Unit) {
                     if (item.lyrics.isNotBlank()) {
                         DimText(item.lyrics.take(600), mono = true)
                     }
+                    if (item.isFlash) FlashLibrarySection(item)
                     GenerationLogSection(item.track.dir)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GhostButton("Copy Prompt", onClick = {
@@ -217,3 +220,44 @@ fun LibraryPanel(onReapplied: () -> Unit) {
 }
 
 private fun stamp(ms: Long): String = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(ms))
+
+/**
+ * Flash tracks: the plan and ABC score the LM wrote (collapsible), and a
+ * re-render from the saved replay request: same plan, score, music codes and
+ * seeds, so the LM never runs; only the DiT steps change.
+ */
+@Composable
+private fun FlashLibrarySection(item: io.github.uni404x64.synthkit404.data.LibraryItem) {
+    val app = SynthKitApp.instance
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    var show by remember(item.id) { mutableStateOf(false) }
+    if (item.flashPlan.isNotBlank() || item.flashScore.isNotBlank()) {
+        GhostButton(if (show) "Hide plan / ABC score" else "Plan / ABC score", onClick = { show = !show }, modifier = Modifier.fillMaxWidth())
+        if (show) {
+            if (item.flashPlan.isNotBlank()) DimText(item.flashPlan.take(2000), mono = true)
+            if (item.flashScore.isNotBlank()) DimText(item.flashScore.take(4000), mono = true)
+        }
+    }
+    val replay = item.flashReplay
+    if (item.canFlashRerender && replay != null) {
+        val current = replay["steps"]?.toString()?.toIntOrNull()
+        DimText("🔁 Re-render this song (no LM, same codes and seeds)" + (current?.let { ", now $it steps" } ?: ""))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0, 4, 8, 16, 32, 50).forEach { n ->
+                Pill(if (n == 0) "Same steps" else "$n steps", false, {
+                    val req = io.github.uni404x64.synthkit404.engine.CreateRequest(
+                        caption = item.caption,
+                        lyrics = item.lyrics,
+                        steps = n,
+                        format = item.request["output_format"]?.toString()?.trim('"') ?: "mp3",
+                        uiPrompt = item.uiPrompt,
+                        uiTags = item.uiTags,
+                    )
+                    app.queue.submit(req, flashReplay = replay)
+                    Toast.makeText(context, "Flash re-render queued", Toast.LENGTH_SHORT).show()
+                })
+            }
+        }
+    }
+}

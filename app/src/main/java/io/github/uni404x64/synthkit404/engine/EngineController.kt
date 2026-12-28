@@ -148,9 +148,97 @@ class EngineController(
             a.clampFp16 == b.clampFp16 && a.sharedModelDir == b.sharedModelDir &&
             a.hexagonPowerMode == b.hexagonPowerMode && a.hexagonHostBuf == b.hexagonHostBuf &&
             a.hexagonPrecision == b.hexagonPrecision && a.hexagonOpFilter == b.hexagonOpFilter &&
-            a.vaeDevice == b.vaeDevice && a.lmOnCpu == b.lmOnCpu && a.extraEnv.trim() == b.extraEnv.trim() && a.noBatchCfg == b.noBatchCfg
+            a.vaeDevice == b.vaeDevice && a.lmOnCpu == b.lmOnCpu && a.extraEnv.trim() == b.extraEnv.trim() && a.noBatchCfg == b.noBatchCfg &&
+            a.engineType == b.engineType && (!b.isFlash || sameFlash(a, b))
 
-    private suspend fun startLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
+    /** Flash loads its three models at launch, so a slot change means a restart too. */
+    private fun sameFlash(a: EngineSettings, b: EngineSettings): Boolean =
+        a.flashLm == b.flashLm && a.flashDit == b.flashDit && a.flashDecoder == b.flashDecoder &&
+            a.flashLowVram == b.flashLowVram && a.flashVaeChunk == b.flashVaeChunk &&
+            a.flashVaeOverlap == b.flashVaeOverlap && a.flashLmDevice == b.flashLmDevice &&
+            a.flashDecoderDevice == b.flashDecoderDevice
+
+    /** The engine running now (or about to): acestep or acemusic. */
+    val runningFlash: Boolean get() = startedWith?.isFlash == true
+
+    private suspend fun startLocked(s: EngineSettings): MusicEngineClient =
+        if (s.isFlash) startFlashLocked(s) else startAceStepLocked(s)
+
+    /**
+     * ACE Music Flash: acemusic.cpp's am-server with the three GGUFs the
+     * user brought (scanned by general.architecture in the model folder).
+     * Same backend folder, thread count, Hexagon preset and log capture as
+     * ace-server; LM / audio decoder can be pinned to the CPU.
+     */
+    private suspend fun startFlashLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
+        _state.value = EngineState.Starting
+        val bin = EngineEnv.flashBinary(context)
+        if (!bin.exists()) fail("am-server (Flash) is missing from this build")
+        if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Models.")
+        val local = models.localModels().map { it.name to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
+        val slots = FlashEngine.resolveSlots(local, s)
+        val missing = slots.filterValues { it == null }.keys
+        if (missing.isNotEmpty()) {
+            fail("Flash needs ${missing.joinToString { it.label }}. Import the GGUFs in Phone → Engine → Flash.")
+        }
+        val dir = models.dir()
+        val port = freePort()
+        val backendDir = EngineEnv.backendDir(context, setOf(s.backend))
+        val args = mutableListOf(
+            bin.absolutePath,
+            "--lm", java.io.File(dir, slots.getValue(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM)!!).absolutePath,
+            "--dit", java.io.File(dir, slots.getValue(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT)!!).absolutePath,
+            "--decoder", java.io.File(dir, slots.getValue(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER)!!).absolutePath,
+        ) + FlashEngine.launchArgs(s, port)
+        appendLog(
+            "[app] starting Flash engine (am-server): backend=${s.backend.id} threads=${s.threads} " +
+                "lm=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM]} dit=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT]} " +
+                "decoder=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER]} vae=${s.flashVaeChunk}/${s.flashVaeOverlap} " +
+                "low_vram=${s.flashLowVram} lm_device=${s.flashLmDevice} decoder_device=${s.flashDecoderDevice} port=$port",
+        )
+        val pb = ProcessBuilder(args).redirectErrorStream(true).directory(context.cacheDir)
+        pb.environment().putAll(
+            EngineEnv.environment(
+                context, backendDir, threads = s.threads,
+                hexagonPowerMode = s.hexagonPowerMode, hexagonHostBuf = s.hexagonHostBuf,
+            ),
+        )
+        // The Hexagon precision preset and the debug env, not acestep's stage routing.
+        val accel = EngineEnv.acceleratorEnv(s).filterKeys { it != "ACE_STAGE_DEVICES" && it != "ACE_CPU_STAGES" }.toMutableMap()
+        FlashEngine.cpuStages(s).takeIf { it.isNotEmpty() }?.let { accel["ACE_CPU_STAGES"] = it }
+        EngineEnv.parseExtraEnv(s.extraEnv).vars["ACE_CPU_STAGES"]?.let { accel["ACE_CPU_STAGES"] = it }
+        pb.environment().putAll(accel)
+        if (accel.isNotEmpty()) appendLog("[app] accelerator env: " + accel.entries.joinToString(" ") { "${it.key}=${it.value}" })
+        val proc = try { pb.start() } catch (t: Throwable) { fail("Could not launch am-server: ${t.message}") }
+        process = proc
+        expectedExit = false
+        startedWith = s
+        startReader(proc)
+        awaitHealthy(proc, port, s, timeoutMs = 180_000)
+    }
+
+    private suspend fun awaitHealthy(proc: Process, port: Int, s: EngineSettings, timeoutMs: Long): MusicEngineClient {
+        val c = AceStepNativeClient("http://127.0.0.1:$port")
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive) {
+                val tail = _log.value.takeLast(15).joinToString("\n")
+                process = null
+                _state.value = EngineState.Crashed(runCatching { proc.exitValue() }.getOrNull(), tail)
+                throw EngineHttpException(-1, "Engine exited during startup")
+            }
+            if (c.health()) {
+                client = c
+                _state.value = EngineState.Ready(port, s.backend)
+                return c
+            }
+            delay(250)
+        }
+        stopLocked(force = true)
+        fail("Engine did not answer within ${timeoutMs / 1000} s")
+    }
+
+    private suspend fun startAceStepLocked(s: EngineSettings): MusicEngineClient = withContext(Dispatchers.IO) {
         _state.value = EngineState.Starting
         val bin = EngineEnv.serverBinary(context)
         if (!bin.exists()) fail("ace-server is missing from this build")
@@ -258,8 +346,18 @@ class EngineController(
     private val lm1Step = Regex("""\[LM-Phase1\] Step (\d+)""")
     private val ditStep = Regex("""\[DiT\] Step (\d+)/(\d+)""")
 
+    private val flashMusic = Regex("""\[LM\] Music step (\d+)""")
+    private val flashWindow = Regex("""\[Render\] Window: frames (\d+) to (\d+)""")
+    private val flashAudio = Regex("""\[Render\] Audio: frames (\d+) to (\d+)""")
+
     private fun onLine(raw: String) {
         appendLog(raw)
+        if (runningFlash) {
+            val total = expectedCodes
+            flashMusic.find(raw)?.let { _progress.value = EngineProgress("Composing", it.groupValues[1].toInt(), total); return }
+            flashWindow.find(raw)?.let { _progress.value = EngineProgress("Synthesizing", it.groupValues[2].toInt(), total); return }
+            flashAudio.find(raw)?.let { _progress.value = EngineProgress("Decoding audio", it.groupValues[2].toInt(), total); return }
+        }
         ditStep.find(raw)?.let {
             _progress.value = EngineProgress("Synthesizing", it.groupValues[1].toInt(), it.groupValues[2].toInt())
             return

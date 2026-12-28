@@ -133,6 +133,18 @@ fun WorkspaceCard(
     }
 
     fun generate() {
+        if (app.settings.value.isFlash) {
+            // Flash is text + lyrics -> music only: no source modes, LoRA, two-stage draft.
+            val miss = flashMissing()
+            if (miss.isNotEmpty()) {
+                toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Phone → Engine.")
+                PhoneNav.startTab = PhoneNav.ENGINE
+                Nav.tab = Tab.PHONE
+                return
+            }
+            app.queue.submit(ws.copy(mode = "text2music", adapter = "", pauseAfterDraft = false).toRequest())
+            return
+        }
         ws.sourceProblem()?.let { toast(it); return }
         val missing = app.models.missingRoles()
         if (missing.isNotEmpty()) {
@@ -164,8 +176,9 @@ fun WorkspaceCard(
 
     val dlState by app.downloader.state.collectAsStateWithLifecycle()
     val settingsState by app.settings.state.collectAsStateWithLifecycle()
-    val missingModels = remember(dlState, settingsState.sharedModelDir, settingsState.packId, doneCount) {
-        app.models.missingRoles()
+    val flashOn = settingsState.isFlash
+    val missingModels = remember(dlState, settingsState.sharedModelDir, settingsState.packId, doneCount, flashOn) {
+        if (flashOn) emptySet() else app.models.missingRoles()
     }
 
     val scroll = rememberScrollState()
@@ -186,10 +199,11 @@ fun WorkspaceCard(
         GlassCard(Modifier.fillMaxWidth()) {
             // 1. Mode pills
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MODES.forEach { (id, label) ->
-                    Pill(label, ws.mode == id, { app.workspace.update { it.copy(mode = id) } })
+                MODES.filter { !flashOn || it.first == "text2music" }.forEach { (id, label) ->
+                    Pill(label, ws.mode == id || (flashOn && id == "text2music"), { app.workspace.update { it.copy(mode = id) } })
                 }
             }
+            if (flashOn) FlashAttribution()
 
             // 2. Tags trigger bar + active strip
             Row(
@@ -313,7 +327,7 @@ fun WorkspaceCard(
 
             // LoRA adapter (from the adapters folder), applies to every mode.
             val adapters = remember(ws.mode, doneCount) { app.models.adapters() }
-            if (adapters.isNotEmpty() || ws.adapter.isNotBlank()) {
+            if (!flashOn && (adapters.isNotEmpty() || ws.adapter.isNotBlank())) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     DimText("LoRA")
@@ -348,7 +362,7 @@ fun WorkspaceCard(
                     GradientButton(label, onClick = { generate() }, modifier = Modifier.weight(1f))
                 }
             }
-            if (ws.mode == "text2music" && !settingsState.skipLm) {
+            if (!flashOn && ws.mode == "text2music" && !settingsState.skipLm) {
                 Pill(
                     "⏸ Pause after the Stage 1 draft", ws.pauseAfterDraft,
                     { app.workspace.update { it.copy(pauseAfterDraft = !it.pauseAfterDraft) } },
@@ -356,7 +370,7 @@ fun WorkspaceCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("🍺 BYOB", onClick = { openOverlay(Overlay.BYOB) }, modifier = Modifier.weight(1f))
-                GhostButton(
+                if (!flashOn) GhostButton(
                     if (formatting) "Formatting..." else "✨ Format",
                     onClick = { format() },
                     enabled = !formatting && !generating,
@@ -444,5 +458,29 @@ private fun applyFormat(ws: io.github.uni404x64.synthkit404.data.Workspace, r: J
         activeTags = emptyList(),
         lyrics = s("lyrics") ?: ws.lyrics,
         gen = g,
+    )
+}
+
+/** Which Flash slots have no GGUF in the model folder (scanned by general.architecture). */
+internal fun flashMissing(): List<String> {
+    val app = SynthKitApp.instance
+    val local = app.models.localModels().map { it.name to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
+    return io.github.uni404x64.synthkit404.engine.FlashEngine.resolveSlots(local, app.settings.value)
+        .filterValues { it == null }.keys.map { it.label }
+}
+
+/** "Model by ACE Music", shown while the Flash engine is picked (as acemusic.cpp's own UI does). */
+@Composable
+internal fun FlashAttribution(modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    Text(
+        "Model by ACE Music",
+        color = p.text3, fontSize = 11.sp,
+        modifier = modifier.padding(top = 4.dp).clickable {
+            runCatching {
+                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://acemusic.ai")))
+            }
+        },
     )
 }

@@ -1,0 +1,185 @@
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index 2592bc1..fd46f22 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -564,6 +564,6 @@ static void audio_decoder_free(AudioDecoder * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(BACKEND_LANE_AUDIO);
++    backend_release(backend_lane_for("AudioDecoder", BACKEND_LANE_AUDIO));
+     *m = {};
+ }
+diff --git a/src/audio-encoder.h b/src/audio-encoder.h
+index 57c62e9..26683df 100644
+--- a/src/audio-encoder.h
++++ b/src/audio-encoder.h
+@@ -809,6 +809,6 @@ static void audio_encoder_free(AudioEncoder * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(BACKEND_LANE_AUDIO);
++    backend_release(backend_lane_for("AudioEncoder", BACKEND_LANE_AUDIO));
+     *m = {};
+ }
+diff --git a/src/audio-tokenizer.h b/src/audio-tokenizer.h
+index 1957189..4ea26bb 100644
+--- a/src/audio-tokenizer.h
++++ b/src/audio-tokenizer.h
+@@ -352,6 +352,6 @@ static void atok_free(AudioTokenizer * m) {
+         ggml_backend_sched_free(m->sched);
+     }
+     wctx_free(&m->wctx);
+-    backend_release(BACKEND_LANE_TOKENS);
++    backend_release(backend_lane_for("AudioTokenizer", BACKEND_LANE_TOKENS));
+     *m = {};
+ }
+diff --git a/src/backend.h b/src/backend.h
+index 47215ed..b49546a 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -7,6 +7,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <string>
+ #include <thread>
+ 
+ struct BackendPair {
+@@ -21,6 +22,10 @@ struct BackendPair {
+ enum BackendLane {
+     BACKEND_LANE_TOKENS,
+     BACKEND_LANE_AUDIO,
++    // SynthKit 404: the same two lanes for stages pinned to the CPU by
++    // ACE_CPU_STAGES, so a CPU stage never shares (or frees) the GPU lane.
++    BACKEND_LANE_TOKENS_CPU,
++    BACKEND_LANE_AUDIO_CPU,
+     BACKEND_LANES,
+ };
+ 
+@@ -32,6 +37,13 @@ static int         g_backend_refs[BACKEND_LANES]  = {};
+ // Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
+ // so one thread per physical core is optimal.
+ static int backend_cpu_n_threads(void) {
++    // ACE_THREADS overrides the default (Android: big.LITTLE wants a fixed count)
++    if (const char * env = getenv("ACE_THREADS")) {
++        int v = atoi(env);
++        if (v > 0) {
++            return v;
++        }
++    }
+     int n = (int) std::thread::hardware_concurrency() / 2;
+     return n > 0 ? n : 1;
+ }
+@@ -100,7 +112,14 @@ inline const char * g_backend_device = NULL;
+ static void backend_load(void) {
+     static const bool loaded = [] {
+         ggml_log_set(am_ggml_log, nullptr);
+-        ggml_backend_load_all();
++        // ACE_BACKEND_DIR limits dynamic backend loading to one directory, so a
++        // host app can offer only the backends the user picked
++        const char * dir = getenv("ACE_BACKEND_DIR");
++        if (dir && *dir) {
++            ggml_backend_load_all_from_path(dir);
++        } else {
++            ggml_backend_load_all();
++        }
+         return true;
+     }();
+     (void) loaded;
+@@ -123,12 +142,39 @@ static bool backend_set_device(const char * name) {
+     return true;
+ }
+ 
++// ACE_CPU_STAGES: comma-separated stage labels (LM, DiT, AudioDecoder, ...)
++// that run on the CPU whatever --device says. Returns the lane a stage uses.
++static BackendLane backend_lane_for(const char * label, BackendLane lane) {
++    const char * env = getenv("ACE_CPU_STAGES");
++    if (!env || !label || lane >= BACKEND_LANE_TOKENS_CPU) {
++        return lane;
++    }
++    std::string list = env;
++    size_t      pos  = 0;
++    while (pos <= list.size()) {
++        size_t      end  = list.find(',', pos);
++        std::string item = list.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
++        size_t      a    = item.find_first_not_of(" \t");
++        size_t      b    = item.find_last_not_of(" \t");
++        if (a != std::string::npos && item.substr(a, b - a + 1) == label) {
++            return lane == BACKEND_LANE_TOKENS ? BACKEND_LANE_TOKENS_CPU : BACKEND_LANE_AUDIO_CPU;
++        }
++        if (end == std::string::npos) {
++            break;
++        }
++        pos = end + 1;
++    }
++    return lane;
++}
++
+ // Initialize the backends of a lane: the device named by --device or the
+ // best available one (CUDA, Metal, Vulkan...), with CPU beside it.
+ // label: log prefix, e.g. "DiT", "AudioDecoder"
+ // Subsequent calls on the lane reuse its backends (single VMM pool).
+ static BackendPair backend_init(const char * label, BackendLane lane) {
+     backend_load();
++    lane = backend_lane_for(label, lane);
++    const bool force_cpu = lane >= BACKEND_LANE_TOKENS_CPU;
+ 
+     if (g_backend_refs[lane] > 0) {
+         g_backend_refs[lane]++;
+@@ -137,7 +183,9 @@ static BackendPair backend_init(const char * label, BackendLane lane) {
+     }
+ 
+     BackendPair bp = {};
+-    bp.backend     = g_backend_device ? ggml_backend_init_by_name(g_backend_device, nullptr) : ggml_backend_init_best();
++    bp.backend     = force_cpu          ? ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr)
++                     : g_backend_device ? ggml_backend_init_by_name(g_backend_device, nullptr)
++                                        : ggml_backend_init_best();
+     if (!bp.backend) {
+         fprintf(stderr, "[Load] FATAL: no backend available\n");
+         exit(1);
+@@ -156,7 +204,8 @@ static BackendPair backend_init(const char * label, BackendLane lane) {
+         exit(1);
+     }
+     bp.has_gpu = !best_is_cpu;
+-    fprintf(stderr, "[Load] %s backend: %s (CPU threads: %d)\n", label, ggml_backend_name(bp.backend), n_threads);
++    fprintf(stderr, "[Load] %s backend: %s (CPU threads: %d%s)\n", label, ggml_backend_name(bp.backend), n_threads,
++            force_cpu ? ", ACE_CPU_STAGES" : "");
+ 
+     g_backend_cache[lane] = bp;
+     g_backend_refs[lane]  = 1;
+diff --git a/src/dit.h b/src/dit.h
+index 966eb2c..ec420ee 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -374,5 +374,5 @@ static void dit_free(DiT * m) {
+     ggml_backend_sched_free(m->sched);
+     wctx_free(&m->wctx);
+     gf_close(&m->gf);
+-    backend_release(BACKEND_LANE_AUDIO);
++    backend_release(backend_lane_for("DiT", BACKEND_LANE_AUDIO));
+ }
+diff --git a/src/lm.h b/src/lm.h
+index 1bdbe71..1c72d29 100644
+--- a/src/lm.h
++++ b/src/lm.h
+@@ -432,5 +432,5 @@ static void lm_free(LM * m) {
+     graph_arena_free(&m->arena);
+     ggml_backend_sched_free(m->sched);
+     wctx_free(&m->wctx);
+-    backend_release(BACKEND_LANE_TOKENS);
++    backend_release(backend_lane_for("LM", BACKEND_LANE_TOKENS));
+ }
+diff --git a/src/sheetsage.h b/src/sheetsage.h
+index aeb75e9..d858ace 100644
+--- a/src/sheetsage.h
++++ b/src/sheetsage.h
+@@ -348,7 +348,7 @@ static void ss2_free(SheetSage2 * m) {
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
+     }
+-    backend_release(BACKEND_LANE_TOKENS);
++    backend_release(backend_lane_for("SheetSage", BACKEND_LANE_TOKENS));
+ }
+ 
+ // Encoder: mel [n_mels, T_mel] -> memory [d_model, T] with T = T_mel / 4, and

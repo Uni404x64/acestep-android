@@ -29,12 +29,22 @@ data class LibraryItem(
     val request: JsonObject,
     /** The LM's Stage 1 output: enriched caption, lyrics, metadata, codes. */
     val stage1: JsonObject?,
+    /** ACE Music Flash: the replay request (plan, score, music codes, both seeds). */
+    val flashReplay: JsonObject? = null,
+    val engine: String = "acestep",
 ) {
+    val isFlash: Boolean get() = engine == "acemusic"
+    val flashPlan: String get() = flashReplay?.str("plan").orEmpty()
+    val flashScore: String get() = flashReplay?.str("score").orEmpty()
+
+    /** Flash: render the saved song again (no LM: same plan, score, codes and seeds), with other steps. */
+    val canFlashRerender: Boolean get() = isFlash && flashReplay?.str("music_tokens").orEmpty().isNotBlank()
+
     val lyrics: String get() = stage1?.str("lyrics") ?: request.str("lyrics") ?: ""
     val taskType: String get() = request.str("task_type") ?: "text2music"
 
     /** One-tap Re-render: Stage 2 again from the saved Stage 1 (or the DiT-only request), with a new seed. */
-    val canRerender: Boolean get() = taskType == "text2music" && (stage1 != null || request.isNotEmpty())
+    val canRerender: Boolean get() = !isFlash && taskType == "text2music" && (stage1 != null || request.isNotEmpty())
 
     fun rerenderJob(): Pair<io.github.uni404x64.synthkit404.engine.CreateRequest, JsonObject> {
         val base = stage1 ?: request
@@ -72,13 +82,13 @@ data class LibraryItem(
             bpm = r["bpm"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
             seed = seed.toString(),
             // Left out of the request = it was on auto.
-            steps = r["inference_steps"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
+            steps = (r["inference_steps"] ?: r["steps"])?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
             guidance = r["guidance_scale"]?.jsonPrimitive?.floatOrNull?.takeIf { it > 0f }?.toString() ?: "",
             shift = r["shift"]?.jsonPrimitive?.floatOrNull?.takeIf { it > 0f }?.toString() ?: "",
             lmTopK = r["lm_top_k"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }?.toString() ?: "",
             lmCfg = num("lm_cfg_scale").ifBlank { current.gen.lmCfg },
             format = r.str("output_format") ?: current.gen.format,
-            vocalLanguage = r.str("vocal_language").orEmpty(),
+            vocalLanguage = (r.str("vocal_language") ?: r.str("language")).orEmpty(),
             keyScale = r.str("keyscale").orEmpty(),
             timeSignature = r.str("timesignature").orEmpty(),
             lmTemperature = num("lm_temperature").ifBlank { current.gen.lmTemperature },
@@ -139,6 +149,7 @@ class LibraryStore(private val dir: () -> File) {
         val meta = obj("meta.json") ?: JsonObject(emptyMap())
         val request = obj("request.json") ?: JsonObject(emptyMap())
         val stage1 = obj("stage1.json")
+        val replay = obj(io.github.uni404x64.synthkit404.engine.FlashEngine.REPLAY_FILE)
         val created = meta["created_at"]?.jsonPrimitive?.longOrNull ?: d.name.toLongOrNull() ?: d.lastModified()
         val track = Track(
             dir = d,
@@ -160,6 +171,8 @@ class LibraryStore(private val dir: () -> File) {
             uiTags = tags,
             request = request,
             stage1 = stage1,
+            flashReplay = replay,
+            engine = meta.str("engine") ?: "acestep",
         )
     }
 }

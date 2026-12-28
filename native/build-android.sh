@@ -155,12 +155,40 @@ while IFS= read -r t; do TARGETS+=("$t"); done < <(
 echo "[build] targets: ${TARGETS[*]}"
 cmake --build "$BUILD" --target "${TARGETS[@]}" -j "$JOBS"
 
+# --- acemusic.cpp (Flash): am-server only, against the same ggml tree ----
+# acemusic.cpp pins the same ggml commit as acestep.cpp and both build with
+# GGML_MAX_NAME=128, so am-server runs on the libggml*.so and backend modules
+# built above. Its own patches live in patches-acemusic/ (never patches/).
+AM="$HERE/acemusic.cpp"
+AM_BUILD="$HERE/build/android-acemusic"
+[ -f "$AM/CMakeLists.txt" ] || { echo "acemusic.cpp submodule missing: git submodule update --init native/acemusic.cpp" >&2; exit 1; }
+shopt -s nullglob
+for p in "$HERE"/patches-acemusic/*.patch; do
+  if git -C "$AM" apply --check "$p" 2>/dev/null; then
+    echo "[patch] applying acemusic/$(basename "$p")"
+    git -C "$AM" apply "$p"
+  elif git -C "$AM" apply --reverse --check "$p" 2>/dev/null; then
+    echo "[patch] acemusic/$(basename "$p") already applied"
+  else
+    echo "[patch] acemusic/$(basename "$p") does not apply to this acemusic.cpp; update it" >&2
+    exit 1
+  fi
+done
+shopt -u nullglob
+AM_ARGS=("${ARGS[@]}")
+AM_ARGS[1]="$AM"
+AM_ARGS[3]="$AM_BUILD"
+AM_ARGS+=(-DGGML_SOURCE_DIR="$SRC/ggml")
+cmake "${AM_ARGS[@]}"
+cmake --build "$AM_BUILD" --target am-server -j "$JOBS"
+
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp "$BUILD/ace-server" "$OUT/libace_server.so"
+cp "$AM_BUILD/am-server" "$OUT/libam_server.so"
 cp "$BUILD"/libggml*.so "$OUT/"
 cp "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/"
 for f in "$OUT"/*.so; do "$LLVM/bin/llvm-strip" --strip-unneeded "$f"; done
-chmod 755 "$OUT/libace_server.so"
+chmod 755 "$OUT/libace_server.so" "$OUT/libam_server.so"
 
 # Every ELF must be 16 KB aligned (Android 15+ 16 KB page devices).
 bad=0
@@ -176,13 +204,18 @@ done
 {
   echo "acestep_sha=$(git -C "$SRC" rev-parse HEAD)"
   echo "ggml_sha=$(git -C "$SRC/ggml" rev-parse HEAD)"
+  echo "acemusic_sha=$(git -C "$AM" rev-parse HEAD)"
+  echo "acemusic_ggml_sha=$(git -C "$AM" ls-tree HEAD ggml | awk '{print $3}')"
   echo "android_api=$API"
   echo "backends=$BACKENDS"
   echo "patches=$(cd "$HERE/patches" && ls *.patch ggml/*.patch 2>/dev/null | tr '\n' ' ')"
+  echo "patches_acemusic=$(cd "$HERE/patches-acemusic" && ls *.patch 2>/dev/null | tr '\n' ' ')"
 } > "$OUT/build-info.txt"
 
 echo "[build] done:"
 ls -la "$OUT"
 cat "$OUT/build-info.txt"
+echo "[build] am-server needs:"
+"$LLVM/bin/llvm-readelf" -d "$OUT/libam_server.so" | grep NEEDED || true
 echo "[build] ace-server needs:"
 "$LLVM/bin/llvm-readelf" -d "$OUT/libace_server.so" | grep NEEDED || true

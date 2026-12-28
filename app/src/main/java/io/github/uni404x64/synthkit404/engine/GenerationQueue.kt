@@ -20,6 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -66,6 +68,10 @@ data class GenJob(
     val state: GenState,
     val backend: Backend,
     val preset: JsonObject? = null,
+    /** Engine at submit time ("acestep" | "acemusic"), so a queued job keeps its engine. */
+    val engine: String = "acestep",
+    /** Flash re-render: the saved replay request (no LM pass). */
+    val flashReplay: JsonObject? = null,
 )
 
 /**
@@ -104,10 +110,14 @@ class GenerationQueue(
         }
     }
 
-    fun submit(request: CreateRequest, backendOverride: Backend? = null, preset: JsonObject? = null): Long {
+    fun submit(
+        request: CreateRequest, backendOverride: Backend? = null, preset: JsonObject? = null,
+        flashReplay: JsonObject? = null, engineOverride: String? = null,
+    ): Long {
         val id = ids.incrementAndGet()
         val backend = backendOverride ?: settings.value.backend
-        _jobs.update { it + GenJob(id, request, GenState.Queued, backend, preset) }
+        val eng = engineOverride ?: if (flashReplay != null) io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC else settings.value.engineType
+        _jobs.update { it + GenJob(id, request, GenState.Queued, backend, preset, eng, flashReplay) }
         channel.trySend(id)
         return id
     }
@@ -133,7 +143,7 @@ class GenerationQueue(
 
     fun retry(job: GenJob, onCpu: Boolean) {
         if (onCpu) settings.update { it.copy(backend = Backend.CPU) }
-        submit(job.request, if (onCpu) Backend.CPU else null, job.preset)
+        submit(job.request, if (onCpu) Backend.CPU else null, job.preset, job.flashReplay, job.engine)
     }
 
     /**
@@ -206,8 +216,13 @@ class GenerationQueue(
         }
         try {
             if (job.backend != settings.value.backend) settings.update { it.copy(backend = job.backend) }
+            if (job.engine != settings.value.engineType) settings.update { it.copy(engineType = job.engine) }
             setState(id, GenState.Running("Starting engine", null, started))
             val client = engine.ensureRunning()
+            if (job.engine == io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC) {
+                runFlash(job, client, started)
+                return
+            }
             val s = settings.value
             // DiT only: the Skip-LM switch, or a source-audio task (cover /
             // repaint / extend), which conditions on the source, not LM codes.
@@ -473,9 +488,65 @@ class GenerationQueue(
         return "app ${if (fg) "on screen" else "in background"}, cpus $cpus, cpuset $cpuset"
     }
 
+    /**
+     * ACE Music Flash (am-server): one POST /synth runs plan -> score -> codes
+     * -> DiT -> decoder. Poll /job until done, then fetch the audio and the
+     * replay multipart (never the audio of a failed job).
+     */
+    private suspend fun runFlash(job: GenJob, client: MusicEngineClient, started: Long) {
+        val id = job.id
+        val s = settings.value
+        if (job.request.usesSource) throw IOException("Flash can't do Cover, Repaint or Extend. Switch to ACE-Step in Phone → Engine.")
+        val seed = (job.flashReplay?.get("seed")?.jsonPrimitive?.longOrNull)?.takeIf { it >= 0 }
+            ?: job.request.seed.takeIf { it >= 0 } ?: Random.nextLong(0, Int.MAX_VALUE.toLong())
+        val req = job.request.copy(seed = seed, pauseAfterDraft = false)
+        val body = job.flashReplay?.let { FlashEngine.rerender(it, req.steps, req.format) } ?: FlashEngine.request(req, s, seed)
+        engine.expectedCodes = job.flashReplay
+            ?.let { r -> FlashEngine.str(r, "music_tokens").count { it == ',' } + 1 }
+            ?: FlashEngine.expectedCodes(req)
+        engine.note(if (job.flashReplay != null) "Flash re-render from the saved replay (no LM)" else "Flash: plan, score and music codes, then DiT and decoder")
+        setState(id, GenState.Running(if (job.flashReplay != null) "Synthesizing" else "Composing", null, started))
+        engine.note("POST /synth (Flash) ${logJson(body)}")
+        val rid = client.submitSynth(body)
+        currentRemoteId = rid
+        while (true) {
+            when (client.jobStatus(rid)) {
+                JobStatus.DONE -> break
+                JobStatus.FAILED -> throw EngineHttpException(500, "The Flash engine reported the job failed. See the log.")
+                JobStatus.CANCELLED -> throw IOException("cancelled")
+                JobStatus.UNKNOWN -> throw EngineHttpException(500, "Unknown job status")
+                JobStatus.RUNNING -> delay(500)
+            }
+        }
+        checkCancel()
+        val audio = client.trackAudio(rid, 0)
+        val parts = runCatching { client.jobResult(rid) }.getOrNull()?.let { Multipart.parse(it.contentType, it.body) }.orEmpty()
+        val replay = parts.firstOrNull { it.contentType.startsWith("application/json") }
+            ?.let { runCatching { Json.parseToJsonElement(String(it.body)).jsonObject }.getOrNull() }
+        val latent = parts.firstOrNull { it.name == "latent" }
+        val took = System.currentTimeMillis() - started
+        val plan = FlashEngine.str(replay, "plan")
+        val extra = buildJsonObject {
+            put("engine", io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC)
+            FlashEngine.planValue(plan, "bpm")?.toDoubleOrNull()?.let { put("bpm", it.toInt()) }
+            FlashEngine.planValue(plan, "keyscale")?.let { put("keyscale", it) }
+            FlashEngine.planValue(plan, "duration")?.toDoubleOrNull()?.let { put("duration", it) }
+            put("seed", seed)
+        }
+        val track = saveTrack(req, body, null, Part(audio.contentType, "audio", audio.body), latent, job.backend, took, extra)
+        replay?.let { runCatching { File(track.dir, FlashEngine.REPLAY_FILE).writeText(it.toString()) } }
+        engine.note("Render ${job.id} done in ${took / 1000}s (Flash) | " + schedInfo())
+        runCatching { File(track.dir, GENERATION_LOG).writeText(engine.stopCapture()) }
+        setState(id, GenState.Done(track, took))
+        if (!io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground) {
+            ResultNotifier.trackReady(context, track, took)
+        }
+    }
+
     private fun saveTrack(
         req: CreateRequest, ace: JsonObject, stage1: JsonObject?,
         audio: Part, latent: Part?, backend: Backend, tookMs: Long,
+        extra: JsonObject? = null,
     ): Track {
         val now = System.currentTimeMillis()
         val dir = File(libraryDir, now.toString()).apply { mkdirs() }
@@ -507,7 +578,12 @@ class GenerationQueue(
             req.sourcePath?.takeIf { req.usesSource }?.let { put("source_name", File(it).name.substringAfter('-')) }
             if (req.adapter.isNotBlank()) put("adapter", req.adapter)
         }
-        File(dir, "meta.json").writeText(meta.toString())
-        return Track(dir, audioFile, title, now, secs, bpm, key, tookMs, backend.id)
+        // Flash: values its plan settled (bpm, key, length) and the engine name.
+        val metaAll = if (extra != null) JsonObject(meta + extra) else meta
+        File(dir, "meta.json").writeText(metaAll.toString())
+        val bpmOut = extra?.get("bpm")?.jsonPrimitive?.intOrNull ?: bpm
+        val keyOut = extra?.get("keyscale")?.jsonPrimitive?.contentOrNull ?: key
+        val secsOut = extra?.get("duration")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0 } ?: secs
+        return Track(dir, audioFile, title, now, secsOut, bpmOut, keyOut, tookMs, backend.id)
     }
 }

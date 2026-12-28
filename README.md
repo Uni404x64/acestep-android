@@ -69,6 +69,7 @@ gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
   on phones where the app's runtime probe finds the NPU. Earlier builds also
   had a separate `npu-v0.1.N` prerelease; that split is gone, so an Obtainium
   `npu` filter or prerelease tracking can be removed.
+- **ACE Music Flash (optional):** Includes the optional open-source `acemusic.cpp` (`am-server`) backend for user-supplied GGUFs (`lm`, `dit`, `decoder`). Weights are not included and have their own license. Model by [ACE Music](https://acemusic.ai). acemusic.cpp is MIT; its adapted reference code is Apache-2.0 and its language detector ports langid.py / py3langid (BSD).
 - **Model weights** are not in the APK. The app downloads them when you ask,
   from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF),
   under their own licenses: ACE-Step 1.5 (MIT) and Qwen3-Embedding-0.6B

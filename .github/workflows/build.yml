@@ -35,8 +35,9 @@ jobs:
         run: |
           ace_sha=$(git -C native/acestep.cpp rev-parse HEAD)
           ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
+          am_sha=$(git -C native/acemusic.cpp rev-parse HEAD)
           echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
-          echo "key=native-dl-${NDK_VERSION}-api${ANDROID_API}-vk${ENABLE_VULKAN}-cl${ENABLE_OPENCL}-${ace_sha:0:12}-${ggml_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**') }}" >> "$GITHUB_OUTPUT"
+          echo "key=native-dl-${NDK_VERSION}-api${ANDROID_API}-vk${ENABLE_VULKAN}-cl${ENABLE_OPENCL}-${ace_sha:0:12}-${ggml_sha:0:12}-am${am_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**', 'native/patches-acemusic/**') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore native build
         id: cache
@@ -220,6 +221,8 @@ jobs:
           ace_sha=$(sed -n 's/^acestep_sha=//p' native-out/build-info.txt)
           echo "backends=$backends" >> "$GITHUB_OUTPUT"
           echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
+          am_sha=$(sed -n 's/^acemusic_sha=//p' native-out/build-info.txt)
+          echo "am_short=${am_sha:0:7}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -274,7 +277,7 @@ jobs:
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
-          for f in libggml-hexagon.so libace_server.so; do
+          for f in libggml-hexagon.so libace_server.so libam_server.so; do
             unzip -l "$apk" | grep -q "lib/arm64-v8a/$f" || { echo "::error::APK is missing $f"; exit 1; }
           done
           unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-htp-v' || { echo "::error::APK has no HTP kernels"; exit 1; }
@@ -295,6 +298,7 @@ jobs:
 
           - APK SHA-256: \`${{ steps.apk.outputs.sha }}\`
           - acestep.cpp: \`${{ steps.native.outputs.ace_short }}\` ([ServeurpersoCom/acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp/commit/${{ steps.native.outputs.ace_short }}))
+          - acemusic.cpp (optional Flash engine): \`${{ steps.native.outputs.am_short }}\` ([ServeurpersoCom/acemusic.cpp](https://github.com/ServeurpersoCom/acemusic.cpp/commit/${{ steps.native.outputs.am_short }})). Flash weights are not included and have their own license.
           - Native backends: ${{ steps.native.outputs.backends }}
           - Signing: ${SIGNING}
           - arm64-v8a, Android 10+ (API 29)

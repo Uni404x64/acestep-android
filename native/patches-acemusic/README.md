@@ -1,0 +1,17 @@
+# acemusic.cpp patches
+
+Applied in order by `native/build-android.sh` to the `native/acemusic.cpp`
+submodule (never to acestep.cpp; those live in `../patches/`).
+
+## 0001-android-threads-backend-dir-cpu-stages.patch
+
+`src/backend.h` plus the six `backend_release` call sites:
+
+- `ACE_THREADS`: CPU thread count (upstream uses cores / 2).
+- `ACE_BACKEND_DIR`: load ggml backend modules only from this folder, so the
+  app offers only the backend the user picked (same as acestep.cpp patch 0001).
+- `ACE_CPU_STAGES`: comma-separated stage labels (`LM`, `DiT`, `AudioDecoder`,
+  ...) that run on the CPU whatever `--device` says. Such a stage gets its own
+  CPU lane, so it never shares or frees the GPU/NPU lane of the other stages.
+  The app sets `AudioDecoder` by default (Flash's decoder is sin-heavy) and
+  `LM` when "LM runs on: CPU" is picked.

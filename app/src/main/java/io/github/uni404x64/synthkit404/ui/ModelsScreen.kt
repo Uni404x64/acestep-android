@@ -355,7 +355,7 @@ fun ModelsScreen(padding: PaddingValues) {
  * engine is stopped first (it may hold the file open); a slot that pointed
  * at the file goes back to auto.
  */
-private suspend fun deleteModel(context: android.content.Context, name: String, done: () -> Unit) {
+internal suspend fun deleteModel(context: android.content.Context, name: String, done: () -> Unit) {
     val app = SynthKitApp.instance
     val jobs = app.queue.jobs.value
     if (jobs.any { it.state is GenState.Running || it.state is GenState.Queued }) {
@@ -373,6 +373,9 @@ private suspend fun deleteModel(context: android.content.Context, name: String, 
             it.copy(
                 ditModel = if (it.ditModel == name) "" else it.ditModel,
                 lmModel = if (it.lmModel == name) "" else it.lmModel,
+                flashLm = if (it.flashLm == name) "" else it.flashLm,
+                flashDit = if (it.flashDit == name) "" else it.flashDit,
+                flashDecoder = if (it.flashDecoder == name) "" else it.flashDecoder,
             )
         }
         app.engine.note("Deleted model $name")

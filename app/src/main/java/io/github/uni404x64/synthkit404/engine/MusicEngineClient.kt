@@ -46,6 +46,8 @@ interface MusicEngineClient {
     suspend fun jobStatus(id: String): JobStatus
     suspend fun jobResult(id: String): JobResult
     suspend fun cancel(id: String)
+    /** am-server (Flash): the finished audio of one track, GET /job?id=N&stream=T. Call only after DONE. */
+    suspend fun trackAudio(id: String, track: Int = 0): JobResult
 }
 
 /**
@@ -130,6 +132,12 @@ class AceStepNativeClient(baseUrl: String) : MusicEngineClient {
 
     override suspend fun jobResult(id: String): JobResult {
         val (type, body) = call(get("/job?id=$id&result=1"))
+        return JobResult(type, body)
+    }
+
+    override suspend fun trackAudio(id: String, track: Int): JobResult {
+        val (type, body) = call(get("/job?id=$id&stream=$track"))
+        if (body.isEmpty()) throw IOException("The engine returned no audio")
         return JobResult(type, body)
     }
 

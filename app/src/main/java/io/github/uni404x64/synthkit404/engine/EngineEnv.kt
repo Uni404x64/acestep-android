@@ -147,6 +147,9 @@ object EngineEnv {
 
     fun serverBinary(context: Context) = File(nativeDir(context), "libace_server.so")
 
+    /** acemusic.cpp's am-server (ACE Music Flash), same packaging trick. */
+    fun flashBinary(context: Context) = File(nativeDir(context), "libam_server.so")
+
     /** Backend module files present in this APK, e.g. libggml-cpu-android_armv8.6_1.so. */
     fun bundledModules(context: Context, backend: Backend): List<File> =
         nativeDir(context).listFiles().orEmpty()
