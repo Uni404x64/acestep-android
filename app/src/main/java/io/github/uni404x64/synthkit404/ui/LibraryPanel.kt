@@ -242,7 +242,7 @@ private fun FlashLibrarySection(item: io.github.uni404x64.synthkit404.data.Libra
     val replay = item.flashReplay
     if (item.canFlashRerender && replay != null) {
         val current = replay["steps"]?.toString()?.toIntOrNull()
-        val settings by app.settings.collectAsStateWithLifecycle()
+        val settings by app.settings.state.collectAsStateWithLifecycle()
         // Local Flash DiT files (any quant): the re-render can swap the DiT, never the LM.
         val dits = remember(item.id) {
             app.models.localModels()

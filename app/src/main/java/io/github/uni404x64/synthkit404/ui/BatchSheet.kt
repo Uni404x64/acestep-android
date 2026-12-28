@@ -37,8 +37,8 @@ import io.github.uni404x64.synthkit404.ui.theme.Mono
 fun BatchSheet(onClose: () -> Unit) {
     val app = SynthKitApp.instance
     val context = LocalContext.current
-    val ws by app.workspace.collectAsStateWithLifecycle()
-    val settings by app.settings.collectAsStateWithLifecycle()
+    val ws by app.workspace.state.collectAsStateWithLifecycle()
+    val settings by app.settings.state.collectAsStateWithLifecycle()
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var prompts by rememberSaveable { mutableStateOf(listOf(ws.prompt, "")) }
     var count by rememberSaveable { mutableIntStateOf(3) }
