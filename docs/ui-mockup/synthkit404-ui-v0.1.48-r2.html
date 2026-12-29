@@ -1,0 +1,1237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SynthKit 404 UI mockup (v0.1.48 r2)</title>
+<!--
+  SynthKit 404 UI mockup, v0.1.48 (main @ 56fc470)
+  ------------------------------------------------
+  r2 (2026-12-29): Uni's bug report items 2 and 3. Changed elements carry
+  data-r2="..." with what changed; search the file for data-r2 to merge them
+  into an edited copy. Everything else is identical to the first file.
+
+  Static copy of the Compose UI. Nothing renders music; buttons only switch
+  screens, open sheets and flip toggles so every screen can be seen.
+
+  How the pieces map back to the app code:
+  - data-src="File.kt"           the Kotlin file under app/src/main/java/.../ui/ that draws it
+  - data-c="Composable/Element"  the composable and the element inside it
+  - id="..."                     stable id, kept when you move things, so edits map back
+  - data-show / data-hide        app state that shows or hides it (see STATE in the script)
+  - data-mock="..."              sample data that the real app fills in at runtime
+
+  Edit freely: move blocks, rename labels, change colors in :root, delete what
+  you don't want. Keep the ids (or note renames) so the changes can be carried
+  back into Compose. Leave a note anywhere with  <!-- UNI: ... -->  or a
+  class="uni-note" element; those get read first.
+-->
+<style>
+:root {
+  /* Theme "Midnight" (theme/Theme.kt PRESETS + buildPalette dark), Panel Opacity 82% */
+  --bg: #000000;
+  --rain: #00ff41;
+  --accent: #00e7ff;
+  --accent-12: rgba(0,231,255,.12);
+  --accent-16: rgba(0,231,255,.16);
+  --accent-18: rgba(0,231,255,.18);
+  --border: rgba(0,231,255,.14);
+  --border-active: rgba(0,231,255,.40);
+  --glass: rgba(8,10,18,.82);          /* panelBase #080a12 at panelAlpha */
+  --panel-solid: rgba(8,10,18,.94);
+  --surface: #0e101c;
+  --surface2: #141828;
+  --input: #0a0c16;
+  --purple: #4100ff;
+  --green: #3ddc84;
+  --red: #ff4757;
+  --yellow: #ffc107;
+  --text: #e4e4ee;
+  --text2: #9aa0b8;
+  --text3: #4a4e68;
+  --on-accent: #000;
+  --mono: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
+  --sans: Roboto, "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+body.light {
+  /* "☀ Flashbang" mode */
+  --bg: #eef1f6; --accent: #007f8c; --accent-12: rgba(0,127,140,.12); --accent-16: rgba(0,127,140,.16);
+  --accent-18: rgba(0,127,140,.18); --border: #d5dae6; --border-active: rgba(0,127,140,.6);
+  --glass: rgba(255,255,255,.82); --panel-solid: rgba(255,255,255,.94); --surface: #fff; --surface2: #f3f5fa;
+  --input: #f6f7fb; --green: #1e9e57; --red: #d62839; --yellow: #b07d00; --text: #151826; --text2: #4a5068;
+  --text3: #8b90a8; --on-accent: #fff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: #05060a; color: var(--text); font: 14px/1.35 var(--sans); }
+body.light { background: #c9ced8; }
+
+/* ---------- page around the phone ---------- */
+.stage { display: flex; gap: 18px; justify-content: center; align-items: flex-start; padding: 16px; min-height: 100%; }
+.devbar { width: 260px; position: sticky; top: 16px; color: #cfd3e0; font-size: 12px; background: #10131d;
+  border: 1px solid #222838; border-radius: 12px; padding: 12px; }
+.devbar h3 { margin: 0 0 6px; font-size: 13px; color: #7fefff; letter-spacing: .5px; }
+.devbar label { display: flex; gap: 6px; align-items: center; margin: 3px 0; cursor: pointer; }
+.devbar button { width: 100%; margin: 3px 0; padding: 6px; background: #1a2030; color: #dfe6f5; border: 1px solid #2c3550;
+  border-radius: 8px; cursor: pointer; font-size: 12px; text-align: left; }
+.devbar .sep { border-top: 1px solid #222838; margin: 8px 0; }
+.devbar p { margin: 4px 0; color: #8b93a8; }
+
+/* S25 Ultra viewport: 412 x 891 css px */
+.phone { width: 412px; height: 891px; position: relative; overflow: hidden; border-radius: 28px; background: var(--bg);
+  box-shadow: 0 0 0 10px #111, 0 0 0 11px #333, 0 20px 60px rgba(0,0,0,.6); flex: none; }
+@media (max-width: 760px) {
+  .stage { padding: 0; display: block; }
+  .phone { width: 100vw; height: 100dvh; border-radius: 0; box-shadow: none; }
+  .devbar { position: fixed; z-index: 99; right: 8px; bottom: 150px; width: 230px; max-height: 60vh; overflow: auto; display: none; }
+  .devbar.open { display: block; }
+  .devfab { display: flex !important; }
+}
+.devfab { display: none; position: fixed; z-index: 100; right: 10px; bottom: 150px; width: 40px; height: 40px; border-radius: 50%;
+  background: #1a2030; color: #7fefff; border: 1px solid #2c3550; align-items: center; justify-content: center; font-size: 18px; }
+
+/* animated background stand-in (BackgroundCanvas.kt: Neural Net) */
+.bgcanvas { position: absolute; inset: 0; pointer-events: none; opacity: .55;
+  background:
+    radial-gradient(circle at 15% 20%, rgba(0,255,65,.18) 0 2px, transparent 3px),
+    radial-gradient(circle at 70% 12%, rgba(0,255,65,.18) 0 2px, transparent 3px),
+    radial-gradient(circle at 40% 55%, rgba(0,255,65,.18) 0 2px, transparent 3px),
+    radial-gradient(circle at 85% 70%, rgba(0,255,65,.18) 0 2px, transparent 3px),
+    radial-gradient(circle at 25% 85%, rgba(0,255,65,.18) 0 2px, transparent 3px),
+    linear-gradient(160deg, transparent 0 30%, rgba(0,255,65,.05) 30.2% 30.4%, transparent 30.6%),
+    linear-gradient(20deg, transparent 0 55%, rgba(0,255,65,.05) 55.2% 55.4%, transparent 55.6%); }
+body.bg-off .bgcanvas { display: none; }
+body.bg-matrix .bgcanvas { background: repeating-linear-gradient(90deg, rgba(0,255,65,.10) 0 2px, transparent 2px 22px); }
+
+.app { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.statusbar { height: 28px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 0 18px;
+  font-size: 12px; color: var(--text2); }
+
+/* ---------- shared components (Glass.kt, Common.kt) ---------- */
+.glass { background: var(--glass); border: 1px solid var(--border); border-radius: 16px; padding: 14px;
+  display: flex; flex-direction: column; gap: 10px; }
+.glass.p12 { padding: 12px; } .glass.p10 { padding: 10px; }
+.section-h { display: flex; align-items: center; color: var(--accent); font-weight: 600; font-size: 12px; letter-spacing: 1.6px;
+  text-transform: uppercase; }
+.section-h > span { flex: 1; }
+.panel { background: var(--surface); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+.panel > .ptitle { font-size: 16px; font-weight: 500; margin-bottom: 4px; }
+.kv { display: flex; } .kv > :first-child { flex: .4; color: var(--text2); } .kv > :last-child { flex: .6; }
+.dim { color: var(--text2); font-size: 13px; }
+.small { color: var(--text2); font-size: 13px; }
+.hint { color: var(--text3); font-size: 12px; line-height: 15px; }
+.warn { color: var(--yellow); font-size: 12px; line-height: 15px; }
+.err { color: var(--red); }
+.mono { font-family: var(--mono); }
+.accent { color: var(--accent); }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > .grow, .grow { flex: 1; }
+.scroll-x { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.scroll-x::-webkit-scrollbar { display: none; }
+.wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.col { display: flex; flex-direction: column; gap: 10px; }
+.col6 { display: flex; flex-direction: column; gap: 6px; }
+
+.btn-grad { min-height: 50px; border-radius: 14px; border: 0; padding: 12px 16px; font-weight: 700; font-size: 15px;
+  color: var(--on-accent); background: linear-gradient(90deg, var(--accent), rgba(0,231,255,.75), var(--purple)); cursor: pointer; width: 100%; }
+.btn-grad[disabled] { background: var(--surface2); color: var(--text3); }
+.btn-ghost { min-height: 48px; border-radius: 12px; padding: 8px 14px; font-weight: 600; font-size: 14px; cursor: pointer;
+  color: var(--accent); background: transparent; border: 1px solid rgba(0,231,255,.55); }
+.btn-ghost.filled { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn-ghost.red { color: var(--red); border-color: rgba(255,71,87,.55); }
+.btn-ghost.green { color: var(--green); border-color: rgba(61,220,132,.55); }
+.btn-ghost.full, .btn-grad.full { width: 100%; }
+.btn-m3 { border-radius: 20px; padding: 10px 22px; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 500; cursor: pointer; }
+.btn-m3.outline { background: transparent; color: var(--accent); border: 1px solid var(--border-active); }
+.btn-text { background: none; border: 0; color: var(--accent); font-weight: 500; padding: 10px 12px; cursor: pointer; font-size: 14px; }
+.btn-text.red { color: var(--red); }
+
+.pill { min-height: 40px; border-radius: 999px; padding: 9px 14px; font-size: 14px; white-space: nowrap; cursor: pointer;
+  background: rgba(14,16,28,.6); border: 1px solid var(--border); color: var(--text); display: inline-flex; align-items: center; gap: 4px; }
+body.light .pill { background: rgba(255,255,255,.6); }
+.pill.sel { background: var(--accent-16); border-color: var(--accent); color: var(--accent); }
+.pill .lead { color: var(--yellow); font-size: 13px; }
+
+.chip { border-radius: 8px; padding: 6px 12px; border: 1px solid var(--border-active); font-size: 14px; cursor: pointer;
+  background: transparent; color: var(--text); display: inline-flex; gap: 6px; align-items: center; }
+.chip.sel { background: rgba(0,231,255,.22); border-color: transparent; }
+.chip.sel::before { content: "✓"; }
+
+.field { width: 100%; background: var(--input); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px; font: 15px var(--sans); resize: vertical; }
+.field::placeholder { color: var(--text3); }
+.field.mono { font: 13px var(--mono); }
+.gfield { position: relative; flex: 1; }
+.gfield > label { position: absolute; top: -8px; left: 10px; font-size: 12px; color: var(--text2); background: var(--input); padding: 0 4px; }
+.gfield > input { width: 100%; background: var(--input); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  padding: 14px; font: 14px var(--mono); }
+
+.seg { display: flex; width: 100%; border: 1px solid var(--border-active); border-radius: 999px; overflow: hidden; }
+.seg > button { flex: 1; background: transparent; border: 0; border-right: 1px solid var(--border-active); color: var(--text);
+  padding: 10px 4px; font-size: 13px; cursor: pointer; }
+.seg > button:last-child { border-right: 0; }
+.seg > button.sel { background: rgba(0,231,255,.22); }
+.seg > button.sel::before { content: "✓ "; }
+.seg > button[disabled] { color: var(--text3); }
+
+.switch { width: 52px; height: 32px; border-radius: 16px; background: var(--surface2); border: 2px solid var(--text3); position: relative;
+  cursor: pointer; flex: none; }
+.switch::after { content: ""; position: absolute; top: 6px; left: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--text3); transition: .15s; }
+.switch.on { background: var(--accent); border-color: var(--accent); }
+.switch.on::after { left: 24px; top: 2px; width: 24px; height: 24px; background: var(--on-accent); }
+.toggle-row { display: flex; align-items: center; gap: 8px; min-height: 48px; } .toggle-row > span { flex: 1; }
+
+input[type=range] { width: 100%; accent-color: var(--accent); }
+input[type=range].auto { accent-color: var(--text3); }
+.radio { display: flex; gap: 10px; align-items: center; padding: 4px 0; cursor: pointer; }
+.radio > i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--text2); flex: none; position: relative; }
+.radio.sel > i { border-color: var(--accent); }
+.radio.sel > i::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent); }
+.iconbtn { width: 44px; height: 44px; border-radius: 50%; border: 0; background: none; color: var(--text2); font-size: 18px; cursor: pointer; flex: none; }
+
+/* ---------- top bar (Shell.kt TopBar) ---------- */
+.topbar { flex: none; display: flex; align-items: center; padding: 2px 4px 2px 14px; }
+.brand { color: var(--accent); font-weight: 700; letter-spacing: 3px; font-size: 14px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
+.bk { color: var(--accent); font: 700 10px var(--mono); background: var(--accent-12); border-radius: 6px; padding: 1px 5px; }
+
+/* ---------- screens ---------- */
+.content { flex: 1; overflow-y: auto; position: relative; }
+.screen { display: none; padding: 4px 12px 12px; }
+.screen.on { display: block; }
+.screen > * + * { margin-top: 10px; }
+
+/* now playing + hairline + tab bar */
+.nowplaying { margin: 4px 10px; border-radius: 14px; background: var(--panel-solid); border: 1px solid var(--border); flex: none; overflow: hidden; }
+.np-row { display: flex; align-items: center; padding: 0 2px 0 6px; }
+.playbtn { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); color: var(--on-accent); border: 0; font-size: 15px; cursor: pointer; flex: none; }
+.np-prog { height: 2px; background: var(--border); } .np-prog > i { display: block; height: 100%; width: 34%; background: var(--accent); }
+.hairline { height: 2px; flex: none; } .hairline > i { display: block; height: 100%; width: 0; background: var(--accent); }
+body.generating .hairline > i { width: 42%; }
+.tabbar { flex: none; height: 80px; display: flex; background: var(--panel-solid); }
+.tab { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--text2);
+  font-size: 12px; font-weight: 600; cursor: pointer; border: 0; background: none; position: relative; }
+.tab .ic { width: 64px; height: 32px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 18px; }
+.tab.sel { color: var(--accent); } .tab.sel .ic { background: var(--accent-18); }
+.badge { position: absolute; top: 10px; left: 56%; background: var(--accent); color: var(--on-accent); font-size: 10px; border-radius: 8px; padding: 0 5px; }
+
+/* overlays (Shell.kt OverlayHost) */
+.overlay { position: absolute; inset: 0; z-index: 20; display: none; }
+.overlay.on { display: block; }
+.scrim { position: absolute; inset: 0; background: rgba(0,0,0,.6); }
+body.light .scrim { background: rgba(0,0,0,.35); }
+.sheet { position: absolute; left: 10px; right: 10px; top: 64px; bottom: 10px; border-radius: 18px; background: var(--panel-solid);
+  display: flex; flex-direction: column; overflow: hidden; }
+.grab { width: 36px; height: 4px; border-radius: 2px; background: var(--text3); margin: 6px auto 0; }
+.sheet-title { display: flex; align-items: center; padding: 0 4px 0 16px; color: var(--accent); font-weight: 700; font-size: 16px; }
+.sheet-title > span { flex: 1; }
+.sheet-body { flex: 1; overflow-y: auto; padding: 6px 14px 14px; display: flex; flex-direction: column; gap: 12px; }
+
+/* bottom sheet (NowPlaying.kt PlayerSheet) + dialogs */
+.bsheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 85%; background: var(--panel-solid); border-radius: 28px 28px 0 0;
+  padding: 10px 18px 24px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+.dialog { position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-50%); background: var(--surface2); border-radius: 28px; padding: 24px; }
+.dialog h4 { margin: 0 0 14px; font-size: 22px; font-weight: 400; }
+.dialog .actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 18px; }
+
+/* waveform stand-ins */
+.wave { height: 40px; display: flex; gap: 2px; align-items: center; flex: 1; }
+.wave > i { flex: 1; background: rgba(74,78,104,.6); border-radius: 1px; }
+.wave > i.p { background: var(--accent); }
+.timer-bars { width: 70px; height: 34px; display: flex; gap: 4px; align-items: center; }
+.timer-bars > i { flex: 1; background: var(--accent); border-radius: 2px; animation: wv 1s ease-in-out infinite alternate; }
+@keyframes wv { from { height: 25%; } to { height: 100%; } }
+.swatch { width: 64px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; color: var(--text2); cursor: pointer; }
+.swatch > i { width: 48px; height: 48px; border-radius: 50%; border: 1px solid var(--border); }
+.swatch.sel { color: var(--accent); } .swatch.sel > i { border: 3px solid var(--accent); }
+.banner { position: absolute; left: 10px; right: 10px; top: 34px; z-index: 30; border-radius: 14px; background: var(--panel-solid);
+  border: 1px solid rgba(255,193,7,.7); padding: 8px 0 8px 12px; display: none; align-items: center; }
+.banner.on { display: flex; }
+.toast { position: absolute; left: 50%; bottom: 110px; transform: translateX(-50%); background: #2b2f3a; color: #fff; border-radius: 20px;
+  padding: 10px 16px; font-size: 13px; z-index: 40; display: none; max-width: 85%; text-align: center; }
+.toast.on { display: block; }
+.logview { user-select: text; -webkit-user-select: text; cursor: text; font: 10px/12px var(--mono); color: var(--text2);
+  white-space: pre-wrap; margin: 0; max-height: 320px; overflow: auto; background: var(--input); border: 1px solid var(--border);
+  border-radius: 10px; padding: 8px; }
+.uni-note { border: 1px dashed var(--yellow); color: var(--yellow); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+[hidden-state] { display: none !important; }
+</style>
+</head>
+<body class="hexagon">
+<div class="stage">
+
+<!-- ======================= mockup controls (not part of the app) ======================= -->
+<aside class="devbar" id="devbar">
+  <h3>MOCKUP CONTROLS</h3>
+  <p>Not part of the app. Flip app states to see every variant.</p>
+  <label><input type="checkbox" data-state="flash"> Engine: ACE Music Flash</label>
+  <label><input type="checkbox" data-state="hexagon" checked> Backend: Hexagon NPU</label>
+  <label><input type="checkbox" data-state="generating"> Rendering now</label>
+  <label><input type="checkbox" data-state="draft"> Stage 1 draft waiting</label>
+  <label><input type="checkbox" data-state="missing"> Models missing</label>
+  <label><input type="checkbox" data-state="playing" checked> Track loaded in player</label>
+  <label><input type="checkbox" data-state="byobengine"> Advanced BYOB on</label>
+  <label><input type="checkbox" data-state="light"> Flashbang (light)</label>
+  <div class="sep"></div>
+  <button data-open="ov-customize">🎨 Customize sheet</button>
+  <button data-open="ov-tags">🏷 Tags sheet</button>
+  <button data-open="ov-byob">🍺 BYOB sheet</button>
+  <button data-open="ov-batch">🧺 Batch sheet</button>
+  <button data-open="ov-player">Player sheet</button>
+  <button data-open="ov-draft">📝 Draft editor</button>
+  <button data-open="ov-banner">BYOB banner</button>
+  <button data-open="dlg-delete">Delete model dialog</button>
+  <button data-open="dlg-tag">Tag long-press dialog</button>
+  <button data-open="dlg-firstrun">First-run dialog</button>
+  <button data-open="dlg-notices">Licenses dialog</button>
+  <button data-open="dlg-crash">Crash report dialog</button>
+  <div class="sep"></div>
+  <p>Source: main @ 56fc470 (v0.1.48), r2 with log viewer + catalog fixes. Theme: Midnight, panel opacity 82%.</p>
+</aside>
+<button class="devfab" onclick="document.getElementById('devbar').classList.toggle('open')">⚙</button>
+
+<!-- =============================== the phone =============================== -->
+<div class="phone" id="phone">
+ <div class="bgcanvas" data-src="BackgroundCanvas.kt" data-c="AnimatedBackground"></div>
+ <div class="app" data-src="Shell.kt" data-c="Shell">
+  <div class="statusbar"><span>9:41</span><span>5G ▮▮▮ 82%</span></div>
+
+  <!-- TopBar -->
+  <div class="topbar" id="topbar" data-src="Shell.kt" data-c="TopBar">
+    <div class="grow">
+      <div class="brand" id="topbar-brand">SYNTHKIT 404</div>
+      <div class="row" style="gap:6px">
+        <span class="dot" id="topbar-dot" data-c="TopBar/StatusDot"></span>
+        <span class="bk" id="topbar-backend" data-c="TopBar/BackendChip"><span data-hide="hexagon">CPU</span><span data-show="hexagon">HEXAGON</span></span>
+        <span class="small" style="font-size:12px" id="topbar-status" data-c="TopBar/Status">
+          <span data-hide="generating">Ready</span><span data-show="generating">Synthesizing (+2)</span>
+        </span>
+      </div>
+    </div>
+    <button class="iconbtn" id="topbar-theme" data-open="ov-customize" title="Theme (Icons.Rounded.Palette)">🎨</button>
+  </div>
+
+  <div class="content" id="content">
+
+  <!-- =================== CREATE (WorkspaceCard.kt) =================== -->
+  <section class="screen on" id="screen-create" data-screen="create" data-src="WorkspaceCard.kt" data-c="WorkspaceCard">
+
+    <div class="glass" id="create-models-needed" data-show="missing" data-c="WorkspaceCard/ModelsNeededCard">
+      <div style="color:var(--yellow);font-weight:600">Models needed</div>
+      <div class="dim">Missing: Text encoder, DiT. The Mobile Fast Pack is about 3.5 GB.</div>
+      <button class="btn-ghost full" data-goto="phone:models">📦 Get models</button>
+    </div>
+
+    <div class="glass" id="create-workspace" data-c="WorkspaceCard/GlassCard">
+      <!-- 1. Mode pills -->
+      <div class="scroll-x" id="create-modes" data-group="mode" data-c="WorkspaceCard/MODES">
+        <button class="pill sel" data-val="text2music">Text → Music</button>
+        <button class="pill" data-val="repaint" data-hide="flash">Repaint</button>
+        <button class="pill" data-val="cover" data-hide="flash">Cover</button>
+        <button class="pill" data-val="extend" data-hide="flash">Extend</button>
+      </div>
+      <div class="hint" style="font-size:11px" id="create-flash-attribution" data-show="flash" data-c="FlashAttribution">Model by ACE Music</div>
+
+      <!-- 2. Tags bar + active strip -->
+      <div class="row" id="create-tags-bar" data-open="ov-tags" data-c="WorkspaceCard/TagsBar"
+           style="min-height:48px;border-radius:12px;background:rgba(14,16,28,.7);border:1px solid var(--border);padding:0 14px;cursor:pointer">
+        <span class="grow" style="font-weight:600">🏷  Tags</span>
+        <span class="accent mono">(3)</span>
+        <span style="color:var(--red);font-weight:600;padding:12px 6px">Clear</span>
+      </div>
+      <div class="scroll-x" id="create-active-tags" data-c="WorkspaceCard/ActiveTags">
+        <button class="pill sel" data-mock>synthwave  ×</button>
+        <button class="pill sel" data-mock>dark  ×</button>
+        <button class="pill sel" data-mock>female vocals  ×</button>
+      </div>
+
+      <!-- Source audio (Cover / Repaint / Extend) -->
+      <div class="col" id="create-source" data-show="mode-repaint mode-cover mode-extend" data-c="WorkspaceCard/SourceAudio">
+        <div style="border:1px solid var(--border-active);border-radius:12px;padding:18px;text-align:center;cursor:pointer" id="create-source-pick">
+          <div style="font-weight:600">🎵  Tap to pick an audio file</div>
+          <div class="dim">
+            <span data-show="mode-repaint">The track you want to edit</span>
+            <span data-show="mode-cover">The song to reinterpret in a new style</span>
+            <span data-show="mode-extend">We'll continue where it left off</span>
+          </div>
+        </div>
+        <div data-show="mode-cover" id="create-cover-strength">
+          <div class="dim">Follow the source: 0.70 (higher = closer to the original)</div>
+          <input type="range" min="0" max="1" step="0.05" value="0.7">
+        </div>
+        <div class="row" data-show="mode-repaint" id="create-repaint-range">
+          <div class="gfield"><label>Start (s)</label><input value="0"></div>
+          <div class="gfield"><label>End (s)</label><input placeholder="end"></div>
+        </div>
+        <div class="row" data-show="mode-extend" id="create-extend-sec">
+          <div class="gfield"><label>Add seconds</label><input value="30"></div>
+        </div>
+        <button class="btn-ghost full" id="create-understand" data-c="WorkspaceCard/Understand">🔍 Understand: fill caption + lyrics from it</button>
+      </div>
+
+      <!-- 3. Prompt + lyrics -->
+      <textarea class="field" rows="3" id="create-prompt" data-c="WorkspaceCard/Prompt"
+        placeholder="Music description — style, vibe, feel... Active tags prepend automatically.">neon-soaked night drive, pulsing analog bass, airy pads</textarea>
+      <div class="scroll-x" id="create-structure" data-c="WorkspaceCard/STRUCTURE">
+        <button class="pill">[Verse]</button><button class="pill">[Chorus]</button><button class="pill">[Bridge]</button>
+        <button class="pill">[Outro]</button><button class="pill">[Instrumental]</button>
+      </div>
+      <textarea class="field mono" rows="4" id="create-lyrics" data-c="WorkspaceCard/Lyrics"
+        placeholder="Lyrics. Leave empty and the LM writes them, or use [Instrumental]."></textarea>
+
+      <!-- LoRA (only when adapters exist) -->
+      <div class="scroll-x" style="align-items:center" id="create-lora" data-hide="flash" data-c="WorkspaceCard/LoRA">
+        <span class="dim">LoRA</span>
+        <button class="pill sel">None</button><button class="pill" data-mock>my-style-v2</button>
+      </div>
+
+      <!-- 4. Action row -->
+      <div class="row" id="create-actions" data-c="WorkspaceCard/ActionRow">
+        <button class="btn-grad grow" id="create-generate" data-hide="generating" data-c="WorkspaceCard/GenerateButton">Generate Music</button>
+        <button class="btn-grad grow" data-show="generating" style="opacity:.8">Generating...</button>
+        <button class="btn-ghost red" data-show="generating" id="create-cancel">✕ Cancel</button>
+      </div>
+      <button class="pill" style="align-self:flex-start" id="create-pause-draft" data-hide="flash" data-toggle data-c="WorkspaceCard/PauseAfterDraft">⏸ Pause after the Stage 1 draft</button>
+      <div class="row" id="create-secondary" data-c="WorkspaceCard/SecondaryRow">
+        <button class="btn-ghost grow" id="create-byob" data-open="ov-byob">🍺 BYOB</button>
+        <button class="btn-ghost grow" id="create-batch" data-open="ov-batch">🧺 Batch</button>
+        <button class="btn-ghost grow" id="create-format" data-hide="flash">✨ Format</button>
+      </div>
+    </div>
+
+    <!-- 5. Live timer card -->
+    <div class="glass" id="create-timer" data-show="generating" data-c="WorkspaceCard/TimerCard">
+      <div class="row" style="gap:14px">
+        <div class="timer-bars"><i></i><i style="animation-delay:.1s"></i><i style="animation-delay:.2s"></i><i style="animation-delay:.3s"></i><i style="animation-delay:.15s"></i><i style="animation-delay:.25s"></i><i style="animation-delay:.05s"></i></div>
+        <div class="grow">
+          <div class="accent mono" style="font-size:26px;font-weight:700">1:12</div>
+          <div class="dim" style="font-size:14px">Synthesizing...  62%</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stage 1 draft card -->
+    <div class="glass" id="create-draft" data-show="draft" data-c="WorkspaceCard/DraftCard">
+      <div style="font-weight:600">📝 Stage 1 draft ready</div>
+      <div class="dim" data-mock>synthwave, dark, female vocals, neon-soaked night drive...</div>
+      <button class="btn-grad" data-open="ov-draft">Edit &amp; Synthesize</button>
+    </div>
+  </section>
+
+  <!-- =================== TUNE (SettingsPanel.kt TuneScreen) =================== -->
+  <section class="screen" id="screen-tune" data-screen="tune" data-src="SettingsPanel.kt" data-c="TuneScreen">
+    <div class="glass" id="tune-length" data-c="TuneScreen/SettingCard:Song length">
+      <div class="row"><span>⏱</span><b class="grow" style="font-size:16px">Song length</b><span class="accent mono" style="font-size:13px">Auto</span></div>
+      <div class="wrap" data-group="len">
+        <button class="pill sel">Auto</button><button class="pill">0:30</button><button class="pill">1:00</button><button class="pill">1:30</button>
+        <button class="pill">2:00</button><button class="pill">2:30</button><button class="pill">3:00</button>
+      </div>
+      <input type="range" class="auto" min="10" max="240" step="5" value="30">
+      <div class="hint">Auto: the song planner picks a length (30 s if it's skipped). Drag to set one.</div>
+    </div>
+
+    <div class="glass" id="tune-tempo" data-c="TuneScreen/SettingCard:Tempo">
+      <div class="row"><span>🏎</span><b class="grow" style="font-size:16px">Tempo</b><span class="accent mono" style="font-size:13px">Auto</span></div>
+      <div class="wrap" data-group="bpm">
+        <button class="pill sel">Auto</button><button class="pill">80</button><button class="pill">100</button><button class="pill">120</button><button class="pill">140</button><button class="pill">160</button>
+      </div>
+      <input type="range" class="auto" min="50" max="200" value="120">
+    </div>
+
+    <div class="glass" id="tune-key" data-c="TuneScreen/SettingCard:Key & time signature">
+      <div class="row"><span>♪</span><b class="grow" style="font-size:16px">Key &amp; time signature</b><span class="accent mono" style="font-size:13px">Auto</span></div>
+      <div class="small" style="font-weight:600">Key</div>
+      <div class="wrap" data-group="key">
+        <button class="pill sel">Auto</button><button class="pill">C</button><button class="pill">C#</button><button class="pill">D</button><button class="pill">Eb</button>
+        <button class="pill">E</button><button class="pill">F</button><button class="pill">F#</button><button class="pill">G</button><button class="pill">Ab</button>
+        <button class="pill">A</button><button class="pill">Bb</button><button class="pill">B</button>
+      </div>
+      <div class="row" id="tune-key-quality" data-c="TuneScreen/MajorMinor (shows once a key is picked)" data-group="kq">
+        <button class="pill sel">Major</button><button class="pill">Minor</button>
+      </div>
+      <div class="small" style="font-weight:600">Time signature</div>
+      <div class="wrap" data-group="meter">
+        <button class="pill sel">Auto</button><button class="pill">2/4</button><button class="pill">3/4</button><button class="pill">4/4</button><button class="pill">6/8</button>
+      </div>
+    </div>
+
+    <div class="glass" id="tune-language" data-c="TuneScreen/SettingCard:Vocal language">
+      <div class="row"><span>🗣</span><b class="grow" style="font-size:16px">Vocal language</b><span class="accent mono" style="font-size:13px">Auto</span></div>
+      <div class="wrap" data-group="lang">
+        <button class="pill sel">Auto</button><button class="pill">English</button><button class="pill">Spanish</button><button class="pill">French</button>
+        <button class="pill">German</button><button class="pill">Italian</button><button class="pill">Portuguese</button><button class="pill">Japanese</button>
+        <button class="pill">Korean</button><button class="pill">Chinese</button><button class="pill">Russian</button>
+      </div>
+      <div class="gfield"><label>Other language code</label><input placeholder="e.g. nl, sv, hi" style="font-family:var(--sans)"></div>
+    </div>
+
+    <div class="glass" id="tune-filetype" data-c="TuneScreen/SettingCard:File type">
+      <div class="row"><span>🎧</span><b class="grow" style="font-size:16px">File type</b><span class="accent mono" style="font-size:13px">MP3</span></div>
+      <div class="row" data-group="fmt"><button class="pill sel">MP3 (small)</button><button class="pill">WAV (lossless)</button></div>
+    </div>
+
+    <div class="glass" id="tune-dit" data-c="TuneScreen/SettingCard:Sound model">
+      <div class="row"><span>〰</span><b class="grow" style="font-size:16px">Sound model</b><span class="accent mono" style="font-size:13px" data-mock>acestep-v15-turbo-Q8_0 · turbo</span></div>
+      <div class="col6" id="tune-steps">
+        <div class="row"><span class="small grow" style="font-size:14px">Denoising steps</span><span class="mono" style="color:var(--text3);font-size:13px">Auto (8)</span><button class="pill sel">Auto</button></div>
+        <input type="range" class="auto" min="1" max="64" value="8">
+      </div>
+      <div class="col6" id="tune-shift">
+        <div class="row"><span class="small grow" style="font-size:14px">Timestep shift</span><span class="mono" style="color:var(--text3);font-size:13px">Auto (3.0)</span><button class="pill sel">Auto</button></div>
+        <input type="range" class="auto" min="1" max="6" step="0.1" value="3">
+      </div>
+      <div class="col6" id="tune-cfg">
+        <div class="row"><span class="small grow" style="font-size:14px">Music guidance (CFG)</span><span class="mono" style="color:var(--text3);font-size:13px">Auto (1.0)</span><button class="pill sel">Auto</button></div>
+        <input type="range" class="auto" min="1" max="10" step="0.5" value="1">
+      </div>
+      <div class="small" style="font-weight:600">Seed</div>
+      <div class="row" id="tune-seed">
+        <div class="gfield"><label>Seed</label><input value="-1"></div>
+        <button class="pill sel">Random</button>
+      </div>
+      <div class="hint">-1 picks a new seed every render. Type one to repeat a result.</div>
+    </div>
+
+    <div class="glass" id="tune-lm" data-c="TuneScreen/SettingCard:Song planner (LM)">
+      <div class="row"><span>🧠</span><b class="grow" style="font-size:16px">Song planner (LM)</b><span class="accent mono" style="font-size:13px">on</span></div>
+      <div class="col6">
+        <div class="row"><span class="small grow" style="font-size:14px">Creativity (temperature)</span><span class="mono" style="color:var(--text3);font-size:13px">0.85</span><button class="pill sel">Default</button></div>
+        <input type="range" class="auto" min="0.1" max="1.5" step="0.05" value="0.85">
+      </div>
+      <div class="hint">Higher = more varied ideas, lower = safer and more repetitive.</div>
+      <div class="col6">
+        <div class="row"><span class="small grow" style="font-size:14px">Follow the prompt (LM CFG)</span><span class="mono" style="color:var(--text3);font-size:13px">2.0</span><button class="pill sel">Default</button></div>
+        <input type="range" class="auto" min="1" max="5" step="0.1" value="2">
+      </div>
+      <div class="col6">
+        <div class="row"><span class="small grow" style="font-size:14px">Top-P</span><span class="mono" style="color:var(--text3);font-size:13px">0.90</span><button class="pill sel">Default</button></div>
+        <input type="range" class="auto" min="0.5" max="1" step="0.01" value="0.9">
+      </div>
+      <div class="col6">
+        <div class="row"><span class="small grow" style="font-size:14px">Top-K</span><span class="mono" style="color:var(--text3);font-size:13px">Off</span><button class="pill sel">Off</button></div>
+        <input type="range" class="auto" min="1" max="100" value="40">
+      </div>
+    </div>
+
+    <button class="btn-ghost full" id="tune-reset">Reset all of these to Auto</button>
+    <div class="row hint" style="gap:6px">↻ Resets only this tab. Your prompt, lyrics and tags stay.</div>
+    <div class="row hint" style="gap:6px">🎲 Changes save as you go and apply to the next render.</div>
+  </section>
+
+  <!-- =================== LIBRARY (LibraryPanel.kt HistoryPanel) =================== -->
+  <section class="screen" id="screen-library" data-screen="library" data-src="LibraryPanel.kt" data-c="HistoryPanel">
+    <div class="row" id="library-tabs" data-group="libtab" data-c="HistoryPanel/Tabs">
+      <button class="pill" data-sub="lib-session">This session (3)</button>
+      <button class="pill sel" data-sub="lib-all">All songs</button>
+    </div>
+
+    <!-- This session (OutputPanel.kt) -->
+    <div class="col" data-subscreen="lib-session" id="lib-session" data-src="OutputPanel.kt" data-c="OutputPanel" style="display:none">
+      <div class="toggle-row"><span>Auto-play on completion</span><i class="switch"></i></div>
+      <div class="glass p12" id="session-done" data-c="OutputPanel/Done">
+        <b data-mock>synthwave, dark, female vocals, neon-soaked night drive</b>
+        <div class="accent mono" style="font-size:13px" data-mock>112 BPM · 2:30 · A minor</div>
+        <div class="row" data-c="TrackViews.kt/PlayerRow"><button class="playbtn" style="width:46px;height:46px">▶</button>
+          <div class="grow" style="padding-left:10px"><div class="wave" data-wave="60" data-p="0"></div><div class="mono small" style="font-size:12px">0:00 / 2:30</div></div></div>
+        <div class="dim mono" data-mock>Done in 171s on Hexagon NPU (HTP0) · seed 404</div>
+        <button class="btn-ghost full">Save / Share</button>
+        <div class="row" id="session-done-log" data-c="TrackViews.kt/GenerationLogSection" data-r2="new: generation log (toggle + Copy log) on this session's finished songs too">
+          <button class="btn-ghost grow" data-log-toggle="session-done-logtext">Generation log (180 lines)</button><button class="btn-ghost">Copy log</button>
+        </div>
+        <pre class="logview" id="session-done-logtext" style="display:none" data-r2="selectable log text" data-mock>Render 12 start: backend=hexagon threads=8 vae=256/16
+[LM] Music step 1000
+Render 12 done in 171s</pre>
+      </div>
+      <div class="glass p12" id="session-failed" data-c="OutputPanel/Failed">
+        <b data-mock>lofi piano, rain on the window</b>
+        <div class="err" data-mock>EngineHttpException: The engine reported the job failed. See the log.</div>
+        <div class="row"><button class="btn-ghost grow">Retry</button><button class="btn-ghost grow">Retry on CPU</button><button class="btn-ghost grow">Retry on OpenCL</button></div>
+        <div class="row" id="session-failed-log-actions" data-c="OutputPanel/Failed/LogActions" data-r2="new: Copy log button next to Show log (was a lone Show log text button)">
+          <button class="btn-ghost grow" data-log-toggle="session-failed-log">Hide log</button>
+          <button class="btn-ghost" id="session-failed-copy">Copy log</button>
+        </div>
+        <pre class="logview" id="session-failed-log" data-c="OutputPanel/Failed/Diagnostics (SelectionContainer)" data-r2="changed: log text is selectable (SelectionContainer), scrolls, same style as the generation log" data-mock>[LM] Music step 800
+[LM] 896 codes in 48.2s
+[Server] POST /synth
+[Server] DiT not found: acestep-v15-xl-sftturbo50-Q8_0.gguf
+[App] Render failed: EngineHttpException: The engine reported the job failed. See the log.</pre>
+      </div>
+      <div class="glass p12" id="session-queued" data-c="OutputPanel/Queued">
+        <b data-mock>punk, fast drums, shouted chorus</b>
+        <div class="dim">Queued</div>
+      </div>
+    </div>
+
+    <!-- All songs -->
+    <div class="col" data-subscreen="lib-all" id="lib-all" data-c="LibraryPanel">
+      <div class="glass p12" id="lib-card-flash" data-c="LibraryPanel/Card (expanded, Flash song)">
+        <div class="row" data-expand>
+          <div class="grow"><b data-mock>Neon Drive (Flash)</b>
+            <div class="mono small" style="font-size:12px" data-mock>Dec 29, 02:41 · 118 BPM · 2:00 · F# minor · rendered in 96s</div></div>
+          <button class="iconbtn" style="color:var(--yellow);font-size:22px">★</button>
+        </div>
+        <div class="col" data-expanded>
+          <div class="row" data-c="TrackViews.kt/PlayerRow"><button class="playbtn" style="width:46px;height:46px">❚❚</button>
+            <div class="grow" style="padding-left:10px"><div class="wave" data-wave="60" data-p="0.34"></div><div class="mono small" style="font-size:12px">0:41 / 2:00</div></div></div>
+          <div class="kv"><span>Seed</span><span data-mock>404</span></div>
+          <div class="kv"><span>Engine</span><span data-mock>HEXAGON</span></div>
+          <div class="kv"><span>Tags</span><span data-mock>synthwave, dark</span></div>
+          <div class="dim mono" data-mock>[Verse]<br>Chrome lights on an empty road...</div>
+          <!-- FlashLibrarySection -->
+          <button class="btn-ghost full" id="lib-flash-plan" data-c="FlashLibrarySection/PlanToggle">Plan / ABC score</button>
+          <div class="dim">🔁 Re-render this song (no LM, same codes and seeds), now 8 steps, made with acemusic-dit-Q8_0.gguf</div>
+          <div class="dim">DiT for the re-render</div>
+          <div class="scroll-x" data-group="flashdit" id="lib-flash-dit" data-c="FlashLibrarySection/DiTPicker">
+            <button class="pill sel" data-mock>acemusic-dit-Q8_0</button><button class="pill" data-mock>acemusic-dit-Q5_K_M</button>
+          </div>
+          <div class="scroll-x" id="lib-flash-steps" data-c="FlashLibrarySection/StepsPills">
+            <button class="pill">Same steps</button><button class="pill">4 steps</button><button class="pill">8 steps</button>
+            <button class="pill">16 steps</button><button class="pill">32 steps</button><button class="pill">50 steps</button>
+          </div>
+          <!-- GenerationLogSection (TrackViews.kt) -->
+          <div class="row" id="lib-log" data-c="TrackViews.kt/GenerationLogSection">
+            <button class="btn-ghost grow" data-log-toggle="lib-log-text">Hide generation log</button><button class="btn-ghost">Copy log</button>
+          </div>
+          <pre class="logview" id="lib-log-text" data-c="GenerationLogSection/Text (SelectionContainer)" data-r2="shown open so the selectable log is visible; code already had Copy log + SelectionContainer here" data-mock>Render 15 start (Flash): backend=hexagon lm=same decoder=cpu tiles=64/16
+Flash: plan, score and music codes, then DiT and decoder
+[LM] Music step 2900
+[Render] Window: frames 0 to 64
+Render 15 done in 96s (Flash)</pre>
+          <div class="row"><button class="btn-ghost grow">Copy Prompt</button><button class="btn-ghost grow">Reapply Settings</button></div>
+          <div class="row"><button class="btn-ghost grow">Share audio</button><button class="btn-ghost grow">Share recipe</button></div>
+          <button class="btn-ghost red full">🗑 Delete</button>
+        </div>
+      </div>
+
+      <div class="glass p12" id="lib-card-acestep" data-c="LibraryPanel/Card (collapsed; ACE-Step song)">
+        <div class="row" data-expand>
+          <div class="grow"><b data-mock>synthwave, dark, female vocals, neon-soaked night drive</b>
+            <div class="mono small" style="font-size:12px" data-mock>Dec 28, 23:10 · 112 BPM · 2:30 · A minor · rendered in 171s</div></div>
+          <button class="iconbtn" style="color:var(--text3);font-size:22px">☆</button>
+        </div>
+        <div class="col" data-expanded style="display:none">
+          <div class="row"><button class="playbtn" style="width:46px;height:46px">▶</button>
+            <div class="grow" style="padding-left:10px"><div class="wave" data-wave="60" data-p="0"></div><div class="mono small" style="font-size:12px">0:00 / 2:30</div></div></div>
+          <div class="kv"><span>Seed</span><span>404</span></div>
+          <div class="kv"><span>Steps</span><span>8</span></div>
+          <div class="kv"><span>Engine</span><span>HEXAGON</span></div>
+          <div class="row"><button class="btn-ghost grow" data-log-toggle="lib-acestep-logtext">Generation log (180 lines)</button><button class="btn-ghost">Copy log</button></div>
+          <pre class="logview" id="lib-acestep-logtext" style="display:none" data-mock>Render 12 start: backend=hexagon threads=8 vae=256/16
+Render 12 done in 171s</pre>
+          <div class="row"><button class="btn-ghost grow">Copy Prompt</button><button class="btn-ghost grow">Reapply Settings</button></div>
+          <button class="btn-ghost full" id="lib-rerender" data-c="LibraryPanel/Rerender">🔁 Re-render (new seed, no LM pass)</button>
+          <div class="row"><button class="btn-ghost grow">Share audio</button><button class="btn-ghost grow">Share recipe</button></div>
+          <button class="btn-ghost red full">🗑 Delete</button>
+        </div>
+      </div>
+
+      <div class="glass p12" style="opacity:.55" id="lib-card-listened" data-c="LibraryPanel/Card (played = dimmed)">
+        <div class="row" data-expand>
+          <div class="grow"><b data-mock>lofi piano, rain on the window</b>
+            <div class="mono small" style="font-size:12px" data-mock>Dec 28, 19:02 · 80 BPM · 1:00 · C major · rendered in 64s</div></div>
+          <button class="iconbtn" style="color:var(--text3);font-size:22px">☆</button>
+        </div>
+      </div>
+      <div class="glass p12" id="lib-undo" data-c="LibraryPanel/UndoBar">
+        <div class="row"><span class="grow">Deleted "punk test 3"</span><button class="btn-text">Undo</button></div>
+      </div>
+      <div class="hint">Swipe a card left or right to delete it (red "🗑 Delete" shows behind it while swiping).</div>
+    </div>
+  </section>
+
+  <!-- =================== PHONE (PhonePanel.kt) =================== -->
+  <section class="screen" id="screen-phone" data-screen="phone" data-src="PhonePanel.kt" data-c="PhonePanel">
+    <div class="scroll-x" id="phone-tabs" data-group="phonetab" data-c="PhonePanel/PHONE_TABS">
+      <button class="pill sel" data-sub="phone-setup"><span class="lead">📋</span>Setup</button>
+      <button class="pill" data-sub="phone-models"><span class="lead">📦</span>Models</button>
+      <button class="pill" data-sub="phone-engine"><span class="lead">⚙</span>Engine</button>
+      <button class="pill" data-sub="phone-diag"><span class="lead">🩺</span>Diagnostics</button>
+    </div>
+
+    <!-- Setup -->
+    <div class="col" data-subscreen="phone-setup" id="phone-setup" data-c="SetupTab">
+      <div class="glass p12" id="setup-models"><div class="row"><b class="mono" style="color:var(--green);font-size:18px">✓</b>
+        <div class="grow"><b>Models ready</b><div class="small">DiT: acestep-v15-turbo-Q8_0</div></div></div>
+        <button class="btn-ghost full" data-goto="phone:models">Swap models</button></div>
+      <div class="glass p12" id="setup-folder"><div class="row"><b class="mono" style="color:var(--green);font-size:18px">✓</b>
+        <div class="grow"><b>Model folder</b><div class="small">Shared folder: /storage/emulated/0/Download/SynthKit404/models</div></div></div>
+        <button class="btn-ghost full" data-goto="phone:models">Change</button></div>
+      <div class="glass p12" id="setup-battery"><div class="row"><b class="mono" style="color:var(--green);font-size:18px">✓</b>
+        <div class="grow"><b>Battery optimization</b><div class="small">Off for SynthKit 404, so Doze won't pause a long render.</div></div></div></div>
+      <div class="glass p12" id="setup-notifications"><div class="row"><b class="mono" style="color:var(--yellow);font-size:18px">!</b>
+        <div class="grow"><b>Notifications</b><div class="small">Blocked: renders still run, but you won't see progress outside the app.</div></div></div>
+        <button class="btn-ghost full">Allow</button></div>
+      <div class="glass p12" id="setup-engine"><div class="row"><b class="mono" style="color:var(--green);font-size:18px">✓</b>
+        <div class="grow"><b>Engine: <span data-show="hexagon">Hexagon NPU (HTP0)</span><span data-hide="hexagon">CPU</span></b>
+        <div class="small">Stopped (starts on Generate) · 8 threads · VAE tiles 256/16</div></div></div>
+        <button class="btn-ghost full" data-goto="phone:engine">Engine settings</button></div>
+      <div class="dim">Generation values (steps, guidance, LM settings) live under ⚙ in the bottom-left corner.</div>
+      <div class="uni-note">Note from Claude: that line is stale. Those values now live on the Tune tab.</div>
+      <button class="btn-ghost full" id="setup-licenses" data-open="dlg-notices">📜 Licenses &amp; Third-Party Notices</button>
+    </div>
+
+    <!-- Models (ModelsScreen.kt) -->
+    <div class="col" data-subscreen="phone-models" id="phone-models" data-src="ModelsScreen.kt" data-c="ModelsScreen" style="display:none">
+      <span id="models-device-pill" data-c="ModelsScreen/DevicePill" style="align-self:flex-start;border-radius:999px;background:var(--accent-12);color:var(--accent);padding:6px 12px;font-weight:500">Snapdragon 8 Elite · 12 GB RAM · Hexagon NPU</span>
+
+      <div class="panel" id="models-folder" data-c="ModelsScreen/Panel:Model folder"><div class="ptitle">Model folder</div>
+        <div class="radio"><i></i><div class="grow"><div>App storage</div><div class="small">Removed if you uninstall the app</div></div></div>
+        <div class="radio sel"><i></i><div class="grow"><div>Download/SynthKit404/models</div><div class="small">Survives reinstalls. Needs All files access.</div></div><span class="accent" style="font-size:12px">In use</span></div>
+        <button class="btn-text" style="align-self:flex-start">Pick another folder</button>
+        <div class="kv"><span>All files access</span><span>Allowed</span></div>
+        <div class="kv"><span>Free space</span><span>84.12 GB</span></div>
+        <div class="small">GGUF files you already have can go straight into the shared folder.</div>
+      </div>
+
+      <div class="panel" id="models-pack" data-c="ModelsScreen/Panel:Pack"><div class="ptitle">Pack</div>
+        <div class="row" data-group="pack"><button class="chip sel">Fast Pack</button><button class="chip">Balanced Pack</button></div>
+        <div class="small">Default. 0.6B LM, turbo DiT Q5_K_M.</div>
+        <div class="kv"><span>Pack size</span><span>3.52 GB</span></div>
+        <div class="kv"><span>Still to download</span><span>0 KB</span></div>
+        <div><div>Qwen3-Embedding-0.6B-Q8_0.gguf</div><div class="small">Ready</div></div>
+        <div><div>acestep-5Hz-lm-0.6B-Q8_0.gguf</div><div class="small">Ready</div></div>
+        <div><div>acestep-v15-turbo-Q5_K_M.gguf</div><div class="small">Ready</div></div>
+        <div><div>vae-BF16.gguf</div><div class="small">Ready</div></div>
+      </div>
+
+      <div class="panel" id="models-pick" data-c="ModelsScreen/Panel:Pick models"><div class="ptitle">Pick models</div>
+        <div class="small">The engine uses the first model it finds for each role unless you pick one here.</div>
+        <div style="font-weight:500">Songwriter LM</div>
+        <div class="wrap"><button class="chip">acestep-5Hz-lm-0.6B-Q8_0 (805 MB)</button><button class="chip sel">acestep-5Hz-lm-1.7B-Q8_0 (1.97 GB)</button></div>
+        <div style="font-weight:500">DiT</div>
+        <div class="wrap"><button class="chip">acestep-v15-turbo-Q5_K_M (1.52 GB)</button><button class="chip sel">acestep-v15-turbo-Q8_0 (2.38 GB)</button></div>
+      </div>
+
+      <div class="panel" id="models-catalog" data-c="ModelsScreen/CatalogPanel"><div class="ptitle">Model catalog</div>
+        <div class="small">Every model in Serveurperso/ACE-Step-1.5-GGUF (MIT). ★ = recommended for this phone. The engine loads one model at a time, so the size that matters is the biggest single file.</div>
+        <div class="toggle-row"><span>Show BF16 (desktop / high-RAM)</span><i class="switch"></i></div>
+        <div style="font-weight:500;margin-top:6px" id="catalog-core-header" data-r2="the Core header shows once here; the app draws it twice on the S25, fix in code">Core (text encoder + VAE)</div>
+        <div class="wrap" data-group="cat-core"><button class="chip sel">Text encoder 0.6B ★</button><button class="chip">VAE ★</button></div>
+        <div class="row"><div class="grow"><div class="accent">Q8_0  ★ Recommended</div><div class="small">Ready · 639 MB</div></div><span class="accent" style="font-size:12px">Ready</span></div>
+        <div style="font-weight:500;margin-top:6px">Songwriter LM</div>
+        <div class="wrap" data-group="cat-lm"><button class="chip">0.6B</button><button class="chip sel">1.7B ★</button><button class="chip">4B</button></div>
+        <div class="row"><div class="grow"><div class="accent">Q8_0  ★ Recommended</div><div class="small">Ready · 1.97 GB</div></div><button class="btn-text">In use</button></div>
+        <div style="font-weight:500;margin-top:6px">DiT 2B</div>
+        <div class="wrap" data-group="cat-dit"><button class="chip sel">turbo ★</button><button class="chip">sftturbo50 ★</button><button class="chip">sft</button><button class="chip">base</button><button class="btn-text">More variants</button></div>
+        <div class="row"><div class="grow"><div>Q4_K_M</div><div class="small">1.21 GB</div></div><button class="btn-text">Get</button></div>
+        <div class="row"><div class="grow"><div>Q5_K_M</div><div class="small">Ready · 1.52 GB</div></div><button class="btn-text">Use</button></div>
+        <div class="row"><div class="grow"><div>Q6_K</div><div class="small">1.80 GB</div></div><button class="btn-text">Get</button></div>
+        <div class="row"><div class="grow"><div class="accent">Q8_0  ★ Recommended</div><div class="small">Ready · 2.38 GB</div></div><button class="btn-text">In use</button></div>
+        <div style="font-weight:500;margin-top:6px">DiT 4B XL</div>
+        <div class="wrap" data-group="cat-xl"><button class="chip">xl-turbo</button><button class="chip sel">xl-sftturbo50 ★</button><button class="chip">xl-sft</button><button class="chip">xl-base</button></div>
+        <div class="row"><div class="grow"><div class="accent">Q5_K_M  ★ Recommended</div><div class="small">3.05 GB</div><div class="small" style="color:#e0a030">May be tight for your RAM</div></div><button class="btn-text">Get</button></div>
+      </div>
+
+      <div class="panel" id="models-onphone" data-c="ModelsScreen/Panel:On this phone"><div class="ptitle">On this phone</div>
+        <div class="row"><div class="grow"><div>acestep-v15-turbo-Q8_0.gguf</div><div class="small">2.38 GB · selected</div></div><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+        <div class="row"><div class="grow"><div>acestep-v15-turbo-Q5_K_M.gguf</div><div class="small">1.52 GB</div></div><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+        <div class="row"><div class="grow"><div>acemusic-dit-Q8_0.gguf</div><div class="small">2.10 GB</div></div><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+        <div class="row"><div class="grow"><div>acestep-5Hz-lm-4B-Q6_K.gguf</div><div class="small">1.20 GB · unfinished download</div></div><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+      </div>
+      <div class="panel" id="models-other" data-c="ModelsScreen/Panel:Other files in the repo"><div class="ptitle">Other files in the repo</div>
+        <button class="btn-text" style="align-self:flex-start">Show 6 files</button></div>
+    </div>
+
+    <!-- Engine (SettingsScreen.kt) -->
+    <div class="col" data-subscreen="phone-engine" id="phone-engine" data-src="SettingsScreen.kt" data-c="SettingsScreen" style="display:none">
+      <div class="panel" id="engine-music" data-c="SettingsScreen/Panel:Music engine"><div class="ptitle">Music engine</div>
+        <div class="seg" data-group="engine"><button data-state-off="flash">ACE-Step 1.5</button><button data-state-on="flash">ACE Music Flash</button></div>
+        <div class="small" data-hide="flash">ACE-Step 1.5 is the built-in engine, with the models from Models.</div>
+        <div class="small" data-show="flash">ACE Music Flash runs through acemusic.cpp with GGUFs you bring (LM, DiT, audio decoder). Text and lyrics to music only: no Format, Cover, Repaint, Extend, LoRA or two-stage draft.</div>
+        <div class="hint" style="font-size:11px" data-show="flash">Model by ACE Music</div>
+      </div>
+
+      <div class="panel" id="engine-flash" data-show="flash" data-c="SettingsScreen/FlashPanel"><div class="ptitle">ACE Music Flash models</div>
+        <div class="small">Bring your own GGUFs: one language model, one DiT and one audio decoder. They're found by what's inside (general.architecture), whatever the file is called. Weights are not included and have their own license.</div>
+        <div class="accent" style="font-weight:500">✓ Language model</div>
+        <div class="row"><button class="chip sel grow">acemusic-lm-Q5_K_M (2.81 GB)</button><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+        <div class="small">Q5_K_M or better is advised for the LM.</div>
+        <div class="accent" style="font-weight:500">✓ DiT</div>
+        <div class="row"><button class="chip sel grow">acemusic-dit-Q8_0 (2.10 GB)</button><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+        <div class="row"><button class="chip grow">acemusic-dit-Q5_K_M (1.40 GB)</button><button class="iconbtn err" data-open="dlg-delete">🗑</button></div>
+        <div class="err" style="font-weight:500">✗ Audio decoder</div>
+        <div class="small">None in the model folder yet.</div>
+        <button class="btn-m3" id="flash-import" style="width:100%">Import GGUFs</button>
+        <div class="small">Moves the files into the model folder (copies and removes the original when Android won't move it), so a 4 GB set isn't stored twice.</div>
+        <div class="toggle-row"><span>Low VRAM (--low-vram, one model at a time)</span><i class="switch on"></i></div>
+        <div>LM runs on</div>
+        <div class="seg" data-group="flm"><button class="sel">Same as engine</button><button>CPU</button></div>
+        <div>Audio decoder runs on</div>
+        <div class="seg" data-group="fdec"><button class="sel">CPU</button><button>Same as engine</button></div>
+        <div class="small">The decoder leans on sin, so CPU is the default. Both are there for A/B tests.</div>
+        <div class="toggle-row"><span>Write an ABC score (abc)</span><i class="switch"></i></div>
+        <div class="hint" style="font-size:11px">Model by ACE Music</div>
+      </div>
+
+      <div class="panel" id="engine-backend" data-c="SettingsScreen/Panel:Engine backend"><div class="ptitle">Engine backend</div>
+        <div class="seg" data-group="backend"><button data-state-off="hexagon">CPU</button><button data-state-off="hexagon">OpenCL</button><button data-state-off="hexagon">Vulkan</button><button data-state-on="hexagon">Hexagon</button></div>
+        <div class="small">CPU is the safe default. OpenCL (Adreno), Vulkan and Hexagon NPU are opt-in: if one crashes, the failed render offers Retry on CPU. Diagnostics shows which ones actually load on this phone. The engine's backend runs every stage except the ones you move below.</div>
+        <div data-hide="flash" class="col6">
+          <div>Audio decoder (VAE) runs on</div>
+          <div class="seg" data-group="vae"><button class="sel">Same as engine</button><button>CPU</button><button>Vulkan GPU</button></div>
+          <div class="small">On the Hexagon NPU, Same is fastest: the VAE runs on HTP0 at about 15 ms per frame, 2.35x the CPU VAE, with the same output. On the other backends CPU is the safe pick. Vulkan GPU needs the serialize env vars in Debug on this phone. The DiT is unloaded before the VAE loads.</div>
+          <div class="toggle-row"><span>Run the song planner (LM) on CPU</span><i class="switch"></i></div>
+          <div class="small">If tracks come out longer than asked (the LM never stops and runs to its cap), the LM is misbehaving on this GPU/NPU. This keeps it on the CPU and leaves the DiT accelerated.</div>
+          <div class="toggle-row"><span>Skip song planner (DiT only)</span><i class="switch"></i></div>
+          <div class="small">Goes straight to the DiT with your exact caption, lyrics and duration: no LM planning, no audio codes. Ideal for BYOB prompts, uses less RAM and skips the LM stage. Format still uses the LM.</div>
+        </div>
+        <div class="kv"><span>Engine</span><span>Stopped (starts on Generate)</span></div>
+        <div class="row"><button class="btn-m3 outline">Stop engine</button><button class="btn-m3 outline" data-goto="phone:diag">Diagnostics</button></div>
+      </div>
+
+      <div class="panel" id="engine-hexagon" data-show="hexagon" data-c="SettingsScreen/Panel:Hexagon NPU"><div class="ptitle">Hexagon NPU</div>
+        <div class="accent">✓ Recommended NPU settings</div>
+        <div class="small">Everything on HTP0 (VAE Same, LM on the NPU), flash attention on, no FP16 clamp, batched CFG, HMX FP16 + F32, 8 threads, VAE 256/16. That rendered a 2:30 song in 171 s on the S25.</div>
+        <div>Power mode</div>
+        <div class="seg" data-group="power"><button>Balanced</button><button class="sel">High</button><button>Sustained</button></div>
+        <div>NPU precision</div>
+        <div data-group="prec" class="col6">
+          <div class="radio sel"><i></i><div class="grow"><div>HMX FP16 + F32 (Recommended)</div><div class="small">Matrix unit in FP16, everything else F32. Clean audio, fastest verified.</div></div></div>
+          <div class="radio"><i></i><div class="grow"><div>INT8</div><div class="small">ggml's LLM default. Fastest, can turn music into noise.</div></div></div>
+          <div class="radio"><i></i><div class="grow"><div>FP16 everywhere</div><div class="small">Activations lowered to FP16 too. Rendered silence on an 8 Elite.</div></div></div>
+          <div class="radio"><i></i><div class="grow"><div>HVX only</div><div class="small">Vector cores only, no matrix unit. Slower; rules HMX out as a cause.</div></div></div>
+        </div>
+        <div class="gfield" style="margin-top:8px"><label>Ops kept on CPU (regex, advanced)</label><input placeholder="e.g. FLASH_ATTN_EXT|IM2COL"></div>
+        <div class="toggle-row"><span>Shared host buffers (GGML_HEXAGON_HOSTBUF)</span><i class="switch on"></i></div>
+        <div class="small">Turn host buffers off if an older driver fails with memory-mapping (IOVA) errors. The NPU runs Q8_0 natively; this ggml also has HTP kernels for Q4_0 and K-quants like the default turbo Q5_K_M. If the DiT is slow on the NPU, try turbo Q8_0 in Models, or run it on OpenCL.</div>
+      </div>
+
+      <div class="panel" id="engine-performance" data-c="SettingsScreen/Panel:Performance"><div class="ptitle">Performance</div>
+        <div>CPU threads: 8</div>
+        <input type="range" min="1" max="8" value="8">
+        <div class="small">Default 4: keeps work on the big cores and the phone cooler.</div>
+        <div class="row" data-hide="flash" style="margin-top:6px"><div class="gfield"><label>VAE chunk</label><input value="256"></div><div class="gfield"><label>VAE overlap</label><input value="16"></div></div>
+        <button class="btn-text" data-hide="flash" style="align-self:flex-start">Reset VAE to 256 / 16</button>
+        <div class="row" data-show="flash" style="margin-top:6px"><div class="gfield"><label>Decoder tile</label><input value="64"></div><div class="gfield"><label>Tile overlap</label><input value="16"></div></div>
+        <button class="btn-text" data-show="flash" style="align-self:flex-start">Reset Flash tiles to 64 / 16</button>
+        <div class="small" data-show="flash">Keep the overlap at 16 or more: less degrades the audio. These are Flash's own; ACE-Step keeps 256 / 16.</div>
+      </div>
+
+      <div class="panel" id="engine-debug" data-c="SettingsScreen/Panel:Debug"><div class="ptitle">Debug</div>
+        <div class="toggle-row"><span>Disable flash attention (--no-fa)</span><i class="switch"></i></div>
+        <div class="toggle-row"><span>Clamp to FP16 range (--clamp-fp16)</span><i class="switch"></i></div>
+        <div class="small">Leave off. It clipped the song planner's activations: no end of song and near-silent audio on CPU and NPU alike. This build no longer clamps the planner, but the flag still touches the encoders.</div>
+        <div class="toggle-row"><span>Split CFG passes (--no-batch-cfg)</span><i class="switch"></i></div>
+        <div class="gfield" style="margin-top:8px"><label>Extra engine env (KEY=VALUE)</label><textarea class="field mono" rows="2" placeholder="GGML_VK_SERIALIZE_SUBMISSIONS=1&#10;GGML_VK_MAX_NODES_PER_SUBMIT=1"></textarea></div>
+        <div class="small">One per line or space-separated; GGML_* and ACE_* only. Vulkan tests: GGML_VK_SERIALIZE_SUBMISSIONS=1 + GGML_VK_MAX_NODES_PER_SUBMIT=1 (names the crashing node), GGML_VK_DISABLE_FUSION=1, GGML_VK_DISABLE_F16=1. The values show in the log's accelerator env line.</div>
+        <div class="small">Changes apply on the next render; the engine restarts by itself.</div>
+      </div>
+
+      <div class="panel" id="engine-background" data-c="SettingsScreen/Panel:Background renders"><div class="ptitle">Background renders</div>
+        <div>Battery optimization is off for SynthKit 404, so Doze won't stop a render.</div></div>
+
+      <div class="glass" id="engine-advanced-byob" data-src="AdvancedByob.kt" data-c="AdvancedByobToggle">
+        <div class="row"><span style="font-size:20px">🧪</span>
+          <div class="grow"><div style="font-weight:700;font-size:15px">Allow engine overrides in BYOB (Advanced)</div><div class="hint">For A/B testing. Off for normal use.</div></div>
+          <i class="switch" data-state-switch="byobengine"></i></div>
+        <div class="dim" data-hide="byobengine">Off: BYOB only touches the song. Any "engine" fields in a paste are ignored and listed in the report.</div>
+        <div class="dim" data-show="byobengine">On: Copy AI Prompt in 🍺 BYOB also teaches your AI the engine settings (backend, VAE device, NPU precision, threads, flags, debug env), and a pasted "engine" object is applied. Changes take effect on the next render; the engine restarts by itself. Copy the prompt again after turning this on.</div>
+      </div>
+    </div>
+
+    <!-- Diagnostics (DiagnosticsScreen.kt) -->
+    <div class="col" data-subscreen="phone-diag" id="phone-diag" data-src="DiagnosticsScreen.kt" data-c="DiagnosticsScreen" style="display:none">
+      <button class="btn-text" style="align-self:flex-start" data-goto="phone:engine">‹ Back to Engine</button>
+      <div class="panel" id="diag-phone"><div class="ptitle">This phone</div>
+        <div class="kv"><span>Model</span><span>samsung SM-S938U</span></div>
+        <div class="kv"><span>SoC</span><span>QTI SM8750</span></div>
+        <div class="kv"><span>Android</span><span>15 (API 35)</span></div>
+        <div class="kv"><span>RAM</span><span>10.94 GB total, 4.20 GB free</span></div>
+        <div class="kv"><span>Vulkan</span><span>1.3.284</span></div>
+        <div class="kv"><span>App</span><span>v0.1.48 (48)</span></div>
+      </div>
+      <button class="btn-m3" style="width:100%">Probe backends</button>
+      <div class="panel" id="diag-probe-hexagon" data-c="DiagnosticsScreen/ProbeCard"><div class="ptitle">Hexagon NPU (HTP0)</div>
+        <div style="color:var(--green);font-weight:600">Works on this phone</div>
+        <div class="kv"><span>Modules</span><span>1</span></div>
+        <div class="kv"><span>Devices</span><span>HTP0</span></div>
+      </div>
+      <div class="panel" id="diag-crash" data-src="CrashReport.kt" data-c="CrashPanel"><div class="ptitle">Crash reports</div>
+        <div class="small">None recorded.</div></div>
+      <div class="panel" id="diag-log" data-c="SettingsScreen.kt/EngineConsole"><div class="ptitle">Engine log</div>
+        <div class="row"><button class="btn-m3 grow">Copy logs (all 2999 lines)</button><button class="btn-m3 outline">Clear</button></div>
+        <pre class="logview" id="diag-log-text" style="margin:6px 0" data-c="EngineConsole/Text (SelectionContainer)" data-r2="checked: live log already had Copy logs + selectable text; styled like the other log viewers" data-mock>[Render 12] start: backend=hexagon threads=8 vae=256/16 ...
+[LM] Music step 1000
+[Render] Window: frames 0 to 256
+[Render] Audio: frames 0 to 3750
+Render 12 done in 171s</pre>
+        <button class="btn-text" style="align-self:flex-start">Show more</button>
+      </div>
+    </div>
+  </section>
+
+  </div><!-- /content -->
+
+  <!-- NowPlayingBar (NowPlaying.kt) -->
+  <div class="nowplaying" id="nowplaying" data-show="playing" data-src="NowPlaying.kt" data-c="NowPlayingBar">
+    <div class="np-row">
+      <button class="playbtn" id="np-play">❚❚</button>
+      <div class="grow" style="padding:8px 0 8px 10px;cursor:pointer" data-open="ov-player">
+        <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" data-mock>Neon Drive (Flash)</div>
+        <div class="mono small" style="font-size:11px">0:41 / 2:00</div>
+      </div>
+      <button class="iconbtn" data-open="ov-player" title="Open player (ExpandLess)">⌃</button>
+      <button class="iconbtn" title="Share">⇪</button>
+      <button class="iconbtn" style="color:var(--text3)" title="Stop">✕</button>
+    </div>
+    <div class="np-prog"><i></i></div>
+  </div>
+  <div class="hairline" data-c="Shell.kt/ProgressHairline"><i></i></div>
+
+  <!-- TabBar -->
+  <nav class="tabbar" id="tabbar" data-src="Shell.kt" data-c="TabBar">
+    <button class="tab sel" data-tab="create"><span class="ic" title="Icons.Rounded.AutoAwesome">✦</span>Create</button>
+    <button class="tab" data-tab="tune"><span class="ic" title="Icons.Rounded.Tune">☰</span>Tune</button>
+    <button class="tab" data-tab="library"><span class="ic" title="Icons.Rounded.LibraryMusic">♫</span>Library<span class="badge">2</span></button>
+    <button class="tab" data-tab="phone"><span class="ic" title="Icons.Rounded.PhoneAndroid">▯</span>Phone</button>
+  </nav>
+ </div><!-- /app -->
+
+ <!-- ======================= overlays (Shell.kt Overlay enum) ======================= -->
+
+ <!-- CUSTOMIZE (CustomizePanel.kt) "from top" -->
+ <div class="overlay" id="ov-customize" data-src="CustomizePanel.kt" data-c="Overlay.CUSTOMIZE">
+  <div class="scrim" data-close></div>
+  <div class="sheet"><div class="grab"></div>
+   <div class="sheet-title"><span>🎨  Customize</span><button class="iconbtn" data-close>✕</button></div>
+   <div class="sheet-body">
+    <div class="section-h"><span>Mode</span></div>
+    <div class="row" data-group="lightmode"><button class="pill sel" data-state-off="light">🌙 Dark</button><button class="pill" data-state-on="light">☀ Flashbang</button></div>
+    <div class="section-h"><span>Theme presets</span></div>
+    <div class="wrap" style="gap:10px" data-group="theme">
+      <div class="swatch sel"><i style="background:linear-gradient(135deg,#000,#00e7ff99,#00ff41)"></i>Midnight</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#000a00,#00ff9099,#00ff41)"></i>Matrix</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#0a0500,#ff994499,#ff6600)"></i>Ember</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#0a0015,#ff69b499,#ff00ff)"></i>Vaporwave</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#000a14,#44bbff99,#0088ff)"></i>Ocean</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#0f0f0f,#cccccc99,#888)"></i>Mono</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#0a0008,#ff446699,#ff0033)"></i>Blood Moon</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#000d0f,#ffd70099,#00ffaa)"></i>Sonnet</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,#08050a,#e8a04099,#ff6b1a)"></i>Opus</div>
+      <div class="swatch"><i style="background:linear-gradient(135deg,var(--surface),var(--surface2))"></i>+ BYOB</div>
+    </div>
+    <div class="glass p12" id="customize-theme-byob" data-c="CustomizePanel/ThemeBYOB (opens from + BYOB)">
+      <div class="dim">Ask any AI for a theme, then paste its JSON: {"rain":"#hex","accent":"#hex","bg":"#hex"}</div>
+      <textarea class="field mono" rows="2" placeholder='{"rain":"#00ffaa","accent":"#ffd700","bg":"#000d0f"}'></textarea>
+      <div class="row"><button class="btn-ghost grow">📋 Copy Spec</button><button class="btn-ghost filled grow">Apply</button></div>
+    </div>
+    <div class="section-h"><span>Background</span><i class="switch on" data-state-switch-inv="bg-off"></i></div>
+    <div class="row" data-group="bgmode"><button class="pill sel" data-state-off="bg-matrix">Neural Net</button><button class="pill" data-state-on="bg-matrix">Matrix Rain</button></div>
+    <div class="dim">It freezes while a track renders and whenever the app isn't on screen.</div>
+    <div><div class="row"><span class="grow">Speed</span><span class="accent mono">50%</span></div><input type="range" value="50"></div>
+    <div><div class="row"><span class="grow">Node Count</span><span class="accent mono">40</span></div><input type="range" min="10" max="80" value="40"></div>
+    <div><div class="row"><span class="grow">Brightness</span><span class="accent mono">85%</span></div><input type="range" min="10" max="100" value="85"></div>
+    <div><div class="row"><span class="grow">Connection Range</span><span class="accent mono">140dp</span></div><input type="range" min="40" max="260" value="140"></div>
+    <div class="section-h"><span>Glass</span></div>
+    <div><div class="row"><span class="grow">Panel Opacity</span><span class="accent mono">82%</span></div><input type="range" min="30" max="100" value="82" id="customize-opacity"></div>
+    <div><div class="row"><span class="grow">Background Blur</span><span class="accent mono">0dp</span></div><input type="range" min="0" max="24" value="0"></div>
+    <div class="dim">Blur applies to the background animation only, never to panels.</div>
+    <div class="section-h"><span>Custom colors</span></div>
+    <div class="dim">Everything the theme doesn't touch. Hex like #0e101c; blank = default.</div>
+    <div class="row"><div class="gfield"><label>Panel</label><input placeholder="#"></div><div class="gfield"><label>Text</label><input placeholder="#"></div></div>
+    <div class="row"><div class="gfield"><label>Text Dim</label><input placeholder="#"></div><div class="gfield"><label>Borders</label><input placeholder="#"></div></div>
+    <div class="row"><div class="gfield"><label>Surface</label><input placeholder="#"></div><div class="gfield"><label>Inputs</label><input placeholder="#"></div></div>
+   </div>
+  </div>
+ </div>
+
+ <!-- TAGS (TagsSheet.kt) -->
+ <div class="overlay" id="ov-tags" data-src="TagsSheet.kt" data-c="Overlay.TAGS">
+  <div class="scrim" data-close></div>
+  <div class="sheet"><div class="grab"></div>
+   <div class="sheet-title"><span>🏷  Tags</span><button class="iconbtn" data-close>✕</button></div>
+   <div class="sheet-body" style="gap:8px">
+    <div class="row"><span class="accent mono grow">3 active</span><button class="btn-text red">Clear All</button><button class="btn-ghost filled" data-close>Done</button></div>
+    <input class="field" placeholder="Filter tags" style="padding:12px">
+    <div class="glass p10" data-c="TagsSheet/Category">
+      <div class="row"><span class="small">▾</span><span class="section-h grow">Genre</span><span class="accent mono">1</span><button class="btn-text" style="font-size:20px">+</button></div>
+      <div class="wrap">
+        <button class="pill"><span class="lead">★</span>lo-fi</button><button class="pill">hip-hop</button><button class="pill">rap</button><button class="pill">house</button>
+        <button class="pill">EDM</button><button class="pill">rock</button><button class="pill">blues</button><button class="pill">jazz</button><button class="pill">classical</button>
+        <button class="pill">R&amp;B</button><button class="pill">pop</button><button class="pill">metal</button><button class="pill">country</button><button class="pill">folk</button>
+        <button class="pill">ambient</button><button class="pill sel">synthwave</button><button class="pill">trap</button><button class="pill">soul</button><button class="pill">reggae</button><button class="pill">punk</button>
+      </div>
+    </div>
+    <div class="glass p10">
+      <div class="row"><span class="small">▾</span><span class="section-h grow">Instruments</span><button class="btn-text" style="font-size:20px">+</button></div>
+      <div class="wrap">
+        <button class="pill">piano</button><button class="pill">guitar</button><button class="pill">bass</button><button class="pill">drums</button><button class="pill">808</button>
+        <button class="pill">synth</button><button class="pill">strings</button><button class="pill">horns</button><button class="pill">saxophone</button><button class="pill">violin</button>
+        <button class="pill">flute</button><button class="pill">organ</button><button class="pill">harp</button><button class="pill">ukulele</button>
+      </div>
+    </div>
+    <div class="glass p10">
+      <div class="row"><span class="small">▾</span><span class="section-h grow">Mood</span><span class="accent mono">1</span><button class="btn-text" style="font-size:20px">+</button></div>
+      <div class="wrap">
+        <button class="pill">uplifting</button><button class="pill sel">dark</button><button class="pill">chill</button><button class="pill">energetic</button><button class="pill">melancholic</button>
+        <button class="pill">aggressive</button><button class="pill">dreamy</button><button class="pill">romantic</button><button class="pill">epic</button><button class="pill">mysterious</button>
+        <button class="pill">nostalgic</button><button class="pill">triumphant</button><button class="pill">haunting</button>
+      </div>
+    </div>
+    <div class="glass p10">
+      <div class="row"><span class="small">▸</span><span class="section-h grow">Vocal</span><span class="accent mono">1</span><button class="btn-text" style="font-size:20px">+</button></div>
+    </div>
+    <button class="btn-ghost full">+ Add Category</button>
+    <div class="dim">Tap a tag to turn it on. Long-press to favorite or remove it.</div>
+   </div>
+  </div>
+ </div>
+
+ <!-- BYOB (ByobSheet.kt) -->
+ <div class="overlay" id="ov-byob" data-src="ByobSheet.kt" data-c="Overlay.BYOB">
+  <div class="scrim" data-close></div>
+  <div class="sheet"><div class="grab"></div>
+   <div class="sheet-title"><span>🍺  Bring Your Own Bot</span><button class="iconbtn" data-close>✕</button></div>
+   <div class="sheet-body">
+    <div class="dim">Copy the prompt into any AI (Claude, Gemini, GPT, Grok, a local model), describe the music you want, copy the JSON it gives back, and apply it here. Your bot, your rules.</div>
+    <div class="section-h"><span>Step 1 — Send to AI</span></div>
+    <div class="row"><button class="btn-ghost filled grow" data-toggle-filled>✓ Include Settings</button><button class="btn-ghost grow">📋 Copy AI Prompt</button></div>
+    <div class="dim" data-show="byobengine">⚙ Engine overrides are on (Phone → Engine): the prompt also teaches your AI the engine settings.</div>
+    <div class="dim">Iterate: your current prompt, lyrics, tags, duration, BPM, key, meter and language ride along. Fields the AI leaves out stay as they are.</div>
+    <div class="section-h"><span>Step 2 — Bring JSON back</span></div>
+    <textarea class="field mono" rows="4" placeholder="Paste the JSON your AI gave you"></textarea>
+    <div class="row"><button class="btn-ghost grow">📋 Paste</button><button class="btn-ghost grow">Restore Last</button></div>
+    <button class="btn-grad">⚡ Paste &amp; Apply</button>
+    <div class="hint">With text in the box the big button reads "Apply Config".</div>
+   </div>
+  </div>
+ </div>
+
+ <!-- BATCH (BatchSheet.kt) -->
+ <div class="overlay" id="ov-batch" data-src="BatchSheet.kt" data-c="Overlay.BATCH">
+  <div class="scrim" data-close></div>
+  <div class="sheet"><div class="grab"></div>
+   <div class="sheet-title"><span>🧺  Batch queue</span><button class="iconbtn" data-close>✕</button></div>
+   <div class="sheet-body">
+    <div class="dim">Queue 2 to 5 songs at once. They render one after another with the screen off, using the settings you have now. Each song gets its own fixed seed.</div>
+    <div class="row" data-group="batchmode">
+      <button class="pill sel" data-sub="batch-prompts">Prompts</button><button class="pill" data-sub="batch-seeds">Seed sweep</button><button class="pill" data-sub="batch-byob">BYOB blocks</button>
+    </div>
+    <div class="col" data-subscreen="batch-prompts" id="batch-prompts">
+      <div class="dim">One description per song. Lyrics, tags, duration and the rest come from the workspace.</div>
+      <textarea class="field" rows="1" placeholder="Song 1 description">neon-soaked night drive, pulsing analog bass, airy pads</textarea>
+      <textarea class="field" rows="1" placeholder="Song 2 description">same, but slower and moodier</textarea>
+      <div class="row"><button class="btn-ghost grow">+ Add prompt</button></div>
+    </div>
+    <div class="col" data-subscreen="batch-seeds" id="batch-seeds" style="display:none">
+      <div class="dim">The current song, 3 times, seeds counting up from a random start.</div>
+      <div class="row" data-group="batchcount"><button class="pill">2</button><button class="pill sel">3</button><button class="pill">4</button><button class="pill">5</button></div>
+    </div>
+    <div class="col" data-subscreen="batch-byob" id="batch-byob" style="display:none">
+      <div class="dim">Ask your AI for several versions (one ```json block each) and paste them all here. Song fields apply on a blank slate; engine fields are skipped in a batch.</div>
+      <textarea class="field mono" rows="4" placeholder="Paste 2 to 5 JSON blocks"></textarea>
+      <button class="btn-ghost full">📋 Paste</button>
+    </div>
+    <div class="section-h"><span>Queue order</span></div>
+    <div class="dim" data-mock>1. Prompt 1: neon-soaked night drive, pulsing ana (seed 1830594417)</div>
+    <div class="dim" data-mock>2. Prompt 2: same, but slower and moodier (seed 922041163)</div>
+    <button class="btn-grad">Queue 2 songs</button>
+   </div>
+  </div>
+ </div>
+
+ <!-- PLAYER SHEET (NowPlaying.kt PlayerSheet, Material ModalBottomSheet) -->
+ <div class="overlay" id="ov-player" data-src="NowPlaying.kt" data-c="PlayerSheet">
+  <div class="scrim" data-close></div>
+  <div class="bsheet"><div class="grab" style="width:32px;margin-bottom:12px"></div>
+    <div style="font-size:18px;font-weight:700" data-mock>Neon Drive (Flash)</div>
+    <div class="accent mono" style="font-size:13px" data-mock>118 BPM · 2:00 · F# minor</div>
+    <div class="wave" style="height:96px" data-wave="120" data-p="0.34"></div>
+    <div class="row"><span class="mono small grow" style="font-size:12px">0:41 / 2:00</span>
+      <button class="playbtn" style="width:60px;height:60px;font-size:22px">❚❚</button><span class="grow"></span></div>
+    <div class="dim mono" data-mock>Done in 96s on Hexagon NPU (HTP0)</div>
+    <div class="row"><button class="btn-ghost grow">Share / Save</button><button class="btn-ghost grow" data-goto="library">Library</button></div>
+    <div class="row" id="player-log" data-c="TrackViews.kt/GenerationLogSection"><button class="btn-ghost grow" data-log-toggle="player-logtext">Generation log (212 lines)</button><button class="btn-ghost">Copy log</button></div>
+    <pre class="logview" id="player-logtext" style="display:none" data-r2="selectable log text" data-mock>Render 15 start (Flash)
+Render 15 done in 96s (Flash)</pre>
+  </div>
+ </div>
+
+ <!-- DRAFT EDITOR (DraftEditor.kt) -->
+ <div class="overlay" id="ov-draft" data-src="DraftEditor.kt" data-c="DraftEditor">
+  <div class="scrim" data-close></div>
+  <div class="sheet" style="top:40px"><div class="sheet-body">
+    <div style="font-weight:700;font-size:18px">📝 Stage 1 draft</div>
+    <div class="dim">The LM's plan for this track. Edit anything, then Synthesize runs only the DiT + VAE.</div>
+    <div class="row" data-group="draftmode"><button class="pill sel">Fields</button><button class="pill">Raw JSON</button></div>
+    <div class="gfield"><label>Caption</label><textarea class="field" rows="2" data-mock>synthwave, dark, female vocals, neon-soaked night drive</textarea></div>
+    <div class="gfield"><label>Lyrics</label><textarea class="field mono" rows="6" data-mock>[Verse]
+Chrome lights on an empty road</textarea></div>
+    <div class="row"><div class="gfield"><label>BPM</label><input value="112"></div><div class="gfield"><label>Duration (s)</label><input value="150"></div></div>
+    <div class="row"><div class="gfield"><label>Key</label><input value="A minor"></div><div class="gfield"><label>Beats/bar</label><input value="4"></div></div>
+    <div class="row"><div class="gfield"><label>Language</label><input value="en"></div><div class="gfield"><label>Seed</label><input value="404"></div></div>
+    <div class="row"><button class="btn-ghost red" data-close>Discard</button><button class="btn-grad grow" data-close>Synthesize</button></div>
+  </div></div>
+ </div>
+
+ <!-- BYOB result banner (AdvancedByob.kt ByobBannerHost) -->
+ <div class="banner" id="ov-banner" data-src="AdvancedByob.kt" data-c="ByobBannerHost">
+   <div class="grow"><div style="font-weight:600" data-mock>🧪 T14 HTP0 full song</div>
+     <div class="row" style="gap:10px"><span class="mono" style="color:var(--green);font-size:12px;font-weight:700">✓ 9 applied</span>
+       <span class="mono" style="color:var(--red);font-size:12px;font-weight:700">✗ 1 rejected</span><span class="hint" style="font-size:11px">tap to copy report</span></div></div>
+   <button class="iconbtn" data-close-banner>✕</button>
+ </div>
+
+ <!-- Dialogs -->
+ <div class="overlay" id="dlg-delete" data-src="ModelsScreen.kt" data-c="ModelsScreen/DeleteDialog">
+  <div class="scrim" data-close></div>
+  <div class="dialog"><h4>Delete this model?</h4>
+    <div>acestep-v15-turbo-Q8_0.gguf</div><div class="small">Frees 2.38 GB.</div>
+    <div class="small">It's selected now; that slot goes back to auto.</div>
+    <div class="actions"><button class="btn-text" data-close>Cancel</button><button class="btn-text red" data-close>Delete</button></div></div>
+ </div>
+ <div class="overlay" id="dlg-tag" data-src="TagsSheet.kt" data-c="TagsSheet/ActionsDialog">
+  <div class="scrim" data-close></div>
+  <div class="dialog"><h4>synthwave</h4><div class="small">in Genre</div>
+    <div class="actions"><button class="btn-text red" data-close>🗑 Remove tag</button><button class="btn-text" style="color:var(--yellow)" data-close>⭐ Favorite</button></div></div>
+ </div>
+ <div class="overlay" id="dlg-firstrun" data-src="Shell.kt" data-c="FirstRunDialog">
+  <div class="scrim"></div>
+  <div class="dialog"><h4>Welcome to SynthKit 404</h4>
+    <div class="small">The animated background looks great but uses a little GPU and battery. It always pauses while a track renders. Want the eye candy, or keep things light?</div>
+    <div class="actions"><button class="btn-text" data-close>🥔 Keep it light</button><button class="btn-text" data-close>✨ Give me the pretty stuff</button></div></div>
+ </div>
+ <div class="overlay" id="dlg-notices" data-src="NoticesDialog.kt" data-c="NoticesDialog">
+  <div class="scrim" data-close></div>
+  <div class="sheet" style="top:40px"><div class="sheet-title"><span>Licenses &amp; Third-Party Notices</span><button class="iconbtn" data-close>✕</button></div>
+   <div class="sheet-body"><div class="dim mono" style="font-size:11px">THIRD_PARTY_NOTICES.md, shown as text (acestep.cpp, acemusic.cpp, ggml, Qualcomm Hexagon modules, AndroidX, models, full license texts...)</div></div></div>
+ </div>
+ <div class="overlay" id="dlg-crash" data-src="CrashReport.kt" data-c="CrashReportDialog">
+  <div class="scrim" data-close></div>
+  <div class="dialog"><h4>SynthKit 404 crashed last time</h4>
+    <div class="small">Here's the report. Copy or share it so the bug can be fixed.</div>
+    <pre class="logview" style="max-height:120px" data-r2="crash report text selectable too (it has Copy + Share)" data-mock>java.lang.IllegalStateException: ...</pre>
+    <div class="actions"><button class="btn-text" data-close>Close</button><button class="btn-text">Copy</button><button class="btn-text">Share</button></div></div>
+ </div>
+
+ <div class="toast" id="toast"></div>
+</div><!-- /phone -->
+</div><!-- /stage -->
+
+<script>
+// ---------------- app state (body classes) ----------------
+// flash, hexagon, generating, draft, missing, playing, byobengine, light, bg-off, bg-matrix, mode-<id>
+const body = document.body;
+const STATE = new Set(['hexagon', 'playing', 'mode-text2music']);
+
+function apply() {
+  body.className = [...STATE].join(' ');
+  document.querySelectorAll('[data-show]').forEach(el => {
+    const any = el.dataset.show.split(' ').some(s => STATE.has(s));
+    el.toggleAttribute('hidden-state', !any);
+  });
+  document.querySelectorAll('[data-hide]').forEach(el => {
+    if (el.hasAttribute('data-show')) return;
+    const any = el.dataset.hide.split(' ').some(s => STATE.has(s));
+    el.toggleAttribute('hidden-state', any);
+  });
+  // controls that mirror state
+  document.querySelectorAll('[data-state-on]').forEach(b => b.classList.toggle('sel', STATE.has(b.dataset.stateOn)));
+  document.querySelectorAll('[data-state-off]').forEach(b => {
+    if (b.parentElement.dataset.group === 'backend') return; // CPU/OpenCL/Vulkan keep their own pick
+    b.classList.toggle('sel', !STATE.has(b.dataset.stateOff));
+  });
+  const bk = document.querySelector('[data-group=backend]');
+  if (bk) { if (STATE.has('hexagon')) bk.querySelectorAll('[data-state-off]').forEach(b => b.classList.remove('sel'));
+            else if (!bk.querySelector('.sel')) bk.firstElementChild.classList.add('sel'); }
+  document.querySelectorAll('[data-state-switch]').forEach(s => s.classList.toggle('on', STATE.has(s.dataset.stateSwitch)));
+  document.querySelectorAll('[data-state-switch-inv]').forEach(s => s.classList.toggle('on', !STATE.has(s.dataset.stateSwitchInv)));
+  document.querySelectorAll('.devbar [data-state]').forEach(c => c.checked = STATE.has(c.dataset.state));
+  // Flash forces Text -> Music
+  if (STATE.has('flash')) setMode('text2music', true);
+}
+function setState(name, on) { on ? STATE.add(name) : STATE.delete(name); apply(); }
+function setMode(id, quiet) {
+  [...STATE].filter(s => s.startsWith('mode-')).forEach(s => STATE.delete(s));
+  STATE.add('mode-' + id);
+  document.querySelectorAll('#create-modes .pill').forEach(p => p.classList.toggle('sel', p.dataset.val === id));
+  if (!quiet) apply();
+}
+
+// ---------------- navigation ----------------
+function showTab(id) {
+  document.querySelectorAll('[data-screen]').forEach(s => s.classList.toggle('on', s.dataset.screen === id));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('sel', t.dataset.tab === id));
+  document.getElementById('content').scrollTop = 0;
+}
+function showSub(groupEl, subId) {
+  groupEl.querySelectorAll('[data-sub]').forEach(b => {
+    b.classList.toggle('sel', b.dataset.sub === subId);
+    const s = document.getElementById(b.dataset.sub); if (s) s.style.display = b.dataset.sub === subId ? '' : 'none';
+  });
+}
+function goto(target) {
+  const [tab, sub] = target.split(':');
+  closeAll(); showTab(tab);
+  if (sub) showSub(document.getElementById('phone-tabs'), 'phone-' + sub);
+}
+function open(id) {
+  const el = document.getElementById(id); if (!el) return;
+  if (el.classList.contains('banner')) { el.classList.add('on'); return; }
+  closeAll(); el.classList.add('on');
+}
+function closeAll() { document.querySelectorAll('.overlay.on').forEach(o => o.classList.remove('on')); }
+let toastT;
+function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 1800); }
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button, [data-open], [data-close], [data-expand], .radio, .switch, .swatch, .chip, [data-goto]');
+  if (!t) return;
+  if (t.dataset.open !== undefined && t.dataset.open) { open(t.dataset.open); return; }
+  if (t.hasAttribute('data-close')) { closeAll(); return; }
+  if (t.hasAttribute('data-close-banner')) { document.getElementById('ov-banner').classList.remove('on'); return; }
+  if (t.dataset.goto) { goto(t.dataset.goto); return; }
+  if (t.dataset.tab) { showTab(t.dataset.tab); return; }
+  if (t.hasAttribute('data-expand')) {
+    const card = t.closest('.glass'); const x = card.querySelector('[data-expanded]');
+    if (x) x.style.display = x.style.display === 'none' ? '' : 'none'; return;
+  }
+  if (t.classList.contains('switch')) {
+    if (t.dataset.stateSwitch) { setState(t.dataset.stateSwitch, !STATE.has(t.dataset.stateSwitch)); return; }
+    if (t.dataset.stateSwitchInv) { setState(t.dataset.stateSwitchInv, !STATE.has(t.dataset.stateSwitchInv)); return; }
+    t.classList.toggle('on'); return;
+  }
+  const group = t.parentElement && t.parentElement.closest('[data-group]');
+  if (t.dataset.sub && group) { showSub(group, t.dataset.sub); return; }
+  if (group && group.dataset.group === 'mode') { setMode(t.dataset.val); return; }
+  if (t.dataset.stateOn) { setState(t.dataset.stateOn, true); return; }
+  if (t.dataset.stateOff && group && group.dataset.group !== 'backend') { setState(t.dataset.stateOff, false); return; }
+  if (t.dataset.stateOff && group && group.dataset.group === 'backend') {
+    STATE.delete('hexagon'); group.querySelectorAll('button').forEach(b => b.classList.toggle('sel', b === t)); apply();
+    group.querySelectorAll('button').forEach(b => b.classList.toggle('sel', b === t)); return;
+  }
+  if (group && (t.matches('.pill, .chip, .radio, .swatch, .seg > button'))) {
+    group.querySelectorAll(':scope > .pill, :scope > .chip, :scope > .radio, :scope > .swatch, :scope > button').forEach(b => b.classList.toggle('sel', b === t));
+    return;
+  }
+  if (t.dataset.logToggle) {
+    const lg = document.getElementById(t.dataset.logToggle); const shown = lg.style.display !== 'none';
+    lg.style.display = shown ? 'none' : '';
+    const gen = /generation/i.test(t.textContent);
+    if (gen && !/^Hide/.test(t.textContent)) t.dataset.orig = t.textContent;
+    t.textContent = gen ? (shown ? (t.dataset.orig || 'Generation log') : 'Hide generation log') : (shown ? 'Show log' : 'Hide log');
+    return;
+  }
+  if (t.textContent.trim().startsWith('Copy log')) { toast('Log copied'); return; }
+  if (t.hasAttribute('data-toggle')) { t.classList.toggle('sel'); return; }
+  if (t.hasAttribute('data-toggle-filled')) { t.classList.toggle('filled'); return; }
+  if (t.classList.contains('chip')) { t.classList.toggle('sel'); return; }
+  if (t.tagName === 'BUTTON' && t.textContent.trim()) toast('Mockup: "' + t.textContent.trim().slice(0, 40) + '" does nothing here');
+});
+document.querySelectorAll('.devbar [data-state]').forEach(c => c.addEventListener('change', () => setState(c.dataset.state, c.checked)));
+
+// waveform stand-ins
+document.querySelectorAll('[data-wave]').forEach(w => {
+  const n = +w.dataset.wave, p = +w.dataset.p; let seed = n * 7 + 3;
+  for (let i = 0; i < n; i++) { seed = (seed * 9301 + 49297) % 233280; const h = 20 + (seed / 233280) * 80;
+    const b = document.createElement('i'); b.style.height = h + '%'; if ((i + .5) / n <= p) b.className = 'p'; w.appendChild(b); }
+});
+// Panel Opacity slider really changes the glass
+document.getElementById('customize-opacity').addEventListener('input', e => {
+  document.documentElement.style.setProperty('--glass', `rgba(8,10,18,${e.target.value / 100})`);
+});
+apply();
+</script>
+</body>
+</html>
