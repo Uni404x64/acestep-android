@@ -36,7 +36,12 @@ data class LibraryItem(
     val flashDit: String = "",
     /** The name BYOB gave it or the person typed or set with Rename; blank = named from the description. */
     val songTitle: String = "",
+    /** "done", or "cancelled" / "failed" for a render that ended without a song (it keeps its log). */
+    val status: String = "done",
+    /** Why it stopped, for a cancelled or failed render. */
+    val error: String = "",
 ) {
+    val stopped: Boolean get() = status != "done"
     val isFlash: Boolean get() = engine == "acemusic"
     val flashPlan: String get() = flashReplay?.str("plan").orEmpty()
     val flashScore: String get() = flashReplay?.str("score").orEmpty()
@@ -163,10 +168,15 @@ class LibraryStore(private val dir: () -> File) {
     suspend fun purgeTrash() = withContext(Dispatchers.IO) { trashDir().deleteRecursively() }
 
     private fun read(d: File): LibraryItem? {
-        val audio = d.listFiles().orEmpty().firstOrNull { it.name.startsWith("track.") } ?: return null
         fun obj(name: String): JsonObject? = File(d, name).takeIf { it.exists() }
             ?.let { runCatching { Json.parseToJsonElement(it.readText()).jsonObject }.getOrNull() }
         val meta = obj("meta.json") ?: JsonObject(emptyMap())
+        val found = d.listFiles().orEmpty().firstOrNull { it.name.startsWith("track.") && !it.name.endsWith(".tmp") }
+        // No song: keep only a cancelled or failed render (its log). A running one shows in the queue card.
+        val status = if (found != null) "done" else meta.str(io.github.uni404x64.synthkit404.engine.STATUS)
+            ?.takeIf { it == io.github.uni404x64.synthkit404.engine.STATUS_CANCELLED || it == io.github.uni404x64.synthkit404.engine.STATUS_FAILED }
+            ?: return null
+        val audio = found ?: File(d, "track.none")
         val request = obj("request.json") ?: JsonObject(emptyMap())
         val stage1 = obj("stage1.json")
         val replay = obj(io.github.uni404x64.synthkit404.engine.FlashEngine.REPLAY_FILE)
@@ -195,6 +205,8 @@ class LibraryStore(private val dir: () -> File) {
             engine = meta.str("engine") ?: "acestep",
             flashDit = meta.str("flash_dit").orEmpty(),
             songTitle = meta.str("song_title").orEmpty(),
+            status = status,
+            error = meta.str(io.github.uni404x64.synthkit404.engine.ERROR).orEmpty(),
         )
     }
 }

@@ -71,7 +71,7 @@ class FlashTest {
         assertEquals("", FlashEngine.cpuStages(EngineSettings()))
         val args = FlashEngine.launchArgs(npu, 9000)
         assertTrue("--low-vram" in args)
-        assertEquals("64", args[args.indexOf("--vae-chunk") + 1])
+        assertEquals("96", args[args.indexOf("--vae-chunk") + 1])
         assertEquals("16", args[args.indexOf("--vae-overlap") + 1])
         assertEquals("HTP0", args[args.indexOf("--device") + 1])
     }

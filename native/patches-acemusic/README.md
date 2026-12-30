@@ -15,3 +15,14 @@ submodule (never to acestep.cpp; those live in `../patches/`).
   CPU lane, so it never shares or frees the GPU/NPU lane of the other stages.
   The app sets `AudioDecoder` by default (Flash's decoder is sin-heavy) and
   `LM` when "LM runs on: CPU" is picked.
+
+## 0002-decoder-progress-and-cancel.patch
+
+`src/audio-decoder.h` and `src/pipeline.h`:
+
+- One line per decoder tile, `[AudioDecoder] Chunk i/n: frames a to b of T, ms`,
+  so the app can show decoding progress instead of sitting at the DiT's 100%.
+- The decoder polls the job's cancel flag before every tile, so Cancel stops a
+  long CPU decode instead of waiting for it to finish.
+- With `--low-vram` the pipeline logs `[Pipeline] Stage: AudioDecoder` when the
+  DiT is done and the decoder takes its place.

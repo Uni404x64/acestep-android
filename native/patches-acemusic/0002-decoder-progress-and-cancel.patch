@@ -1,0 +1,80 @@
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index fd46f22..94e1d39 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -81,6 +81,10 @@ struct AudioDecoder {
+     // Scratch buffers (reused across chunks)
+     std::vector<float> scratch_in;  // transposed input [T * 128]
+     std::vector<float> spectrum[AUDIO_DECODER_SIDES];
++
++    // SynthKit 404: polled before every chunk, so a cancel stops a long decode
++    bool (*cancelled)(void *) = nullptr;
++    void * cancel_data        = nullptr;
+ };
+ 
+ // Load helpers
+@@ -515,12 +519,28 @@ static int audio_decoder_decode(AudioDecoder * m,
+     Timer     decode_timer;
+     const int last  = T_latent > m->chunk ? T_latent - m->chunk : 0;
+     int       owned = 0;  // latent frames whose samples are written
++    // SynthKit 404: chunk count for the progress line below
++    int n_chunks = 0;
++    for (int s0 = 0, o0 = 0; o0 < T_latent; s0 += m->chunk - m->overlap) {
++        if (s0 > last) {
++            s0 = last;
++        }
++        const int e0 = s0 + m->chunk < T_latent ? s0 + m->chunk : T_latent;
++        o0           = s0 == last ? e0 : e0 - m->overlap / 2;
++        n_chunks++;
++    }
++    int chunk_i = 0;
+     for (int start = 0; owned < T_latent; start += m->chunk - m->overlap) {
+         if (start > last) {
+             start = last;
+         }
+         const int end        = start + m->chunk < T_latent ? start + m->chunk : T_latent;
+         const int stable_end = start == last ? end : end - m->overlap / 2;
++        if (m->cancelled && m->cancelled(m->cancel_data)) {
++            fprintf(stderr, "[AudioDecoder] Cancelled at chunk %d/%d\n", chunk_i + 1, n_chunks);
++            return -1;
++        }
++        Timer chunk_timer;
+ 
+         if (!audio_decoder_compute(m, latent, end - start, start)) {
+             return -1;
+@@ -542,6 +562,9 @@ static int audio_decoder_decode(AudioDecoder * m,
+             worker.join();
+         }
+         owned = stable_end;
++        chunk_i++;
++        fprintf(stderr, "[AudioDecoder] Chunk %d/%d: frames %d to %d of %d, %.0f ms\n", chunk_i, n_chunks, start, end,
++                T_latent, chunk_timer.ms());
+     }
+ 
+     fprintf(stderr, "[AudioDecoder] Decoded: T_latent=%d -> T_audio=%d (%.2fs @ %d Hz), %.0f ms\n", T_latent, T_audio,
+diff --git a/src/pipeline.h b/src/pipeline.h
+index f17e501..b3b1c92 100644
+--- a/src/pipeline.h
++++ b/src/pipeline.h
+@@ -487,6 +487,13 @@ static void pipeline_sink(PipelineRender * x, int track, size_t done) {
+ // Decode the windows of a track that wait for their audio
+ static bool pipeline_decode(PipelineRender * x, int track) {
+     RenderStream & s = x->streams[(size_t) track];
++    // SynthKit 404: the decoder polls this job's cancel flag, and forgets it on the way out
++    struct CancelHook {
++        AudioDecoder * d;
++        ~CancelHook() { d->cancelled = nullptr; d->cancel_data = nullptr; }
++    } hook{ x->dec };
++    x->dec->cancelled   = x->cancelled;
++    x->dec->cancel_data = x->cancel_data;
+     while (!s.waiting.empty()) {
+         const size_t done = s.audio[0].size();
+         if (!render_audio(x->dec, &s)) {
+@@ -788,6 +795,7 @@ static bool pipeline_generate(AcePipeline *          p,
+     }
+     if (!resident) {
+         // the DiT leaves the store before the decoder enters it
++        fprintf(stderr, "[Pipeline] Stage: AudioDecoder (DiT done, %.1f s)\n", timer.ms() / 1000.0);
+         dit_handle.reset();
+         dec = require_decoder(p);
+         dec_handle.reset(dec);

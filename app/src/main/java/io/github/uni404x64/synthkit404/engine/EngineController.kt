@@ -108,13 +108,24 @@ class EngineController(
     /** Last BYOB paste's one-line summary; logged at the next render's start, then cleared. */
     @Volatile var byobSummary: String? = null
 
-    /** Start collecting this render's lines (GenerationQueue, at job start). */
-    fun startCapture() = synchronized(ring) { capture = ArrayList() }
+    /** This render's generation.log, written and flushed line by line so a cancel, crash or kill keeps it. */
+    private var captureOut: java.io.Writer? = null
+
+    /** Start collecting this render's lines (GenerationQueue, at job start), also into [file] when given. */
+    fun startCapture(file: java.io.File? = null) = synchronized(ring) {
+        capture = ArrayList()
+        runCatching { captureOut?.close() }
+        captureOut = file?.let { f ->
+            runCatching { java.io.OutputStreamWriter(java.io.FileOutputStream(f, false), Charsets.UTF_8) }.getOrNull()
+        }
+    }
 
     /** Stop collecting and return the render's lines as one text. */
     fun stopCapture(): String = synchronized(ring) {
         val c = capture
         capture = null
+        runCatching { captureOut?.close() }
+        captureOut = null
         c?.joinToString("\n").orEmpty()
     }
 
@@ -162,7 +173,28 @@ class EngineController(
     /** Kill now (used by Cancel when the server does not let go, and to reclaim RAM). */
     suspend fun kill() = lock.withLock { stopLocked(force = true) }
 
-    fun resetProgress() { _progress.value = null }
+    fun resetProgress() {
+        _progress.value = null
+        synchronized(flash) { flash.reset() }
+    }
+
+    /**
+     * What the Flash log says so far: the windows the DiT rendered (absolute
+     * latent frames), how many of them the decoder finished, and the backend
+     * each stage loaded on.
+     */
+    private class FlashTrack {
+        val windows = ArrayList<IntArray>()
+        var decoded = 0
+        val backends = HashMap<String, String>()
+        fun reset() { windows.clear(); decoded = 0; backends.clear() }
+        fun total(expected: Int): Int = if (expected > 0) expected else windows.lastOrNull()?.get(1) ?: 0
+        fun on(stage: String): String = backends[stage]?.let { " on $it" }.orEmpty()
+    }
+    private val flash = FlashTrack()
+
+    /** Active backend per Flash stage ("LM" -> "HTP0" or "CPU (pinned)"), for the stage notes. */
+    fun flashBackends(): Map<String, String> = synchronized(flash) { HashMap(flash.backends) }
 
     private fun sameLaunch(a: EngineSettings?, b: EngineSettings): Boolean =
         a != null && a.backend == b.backend && a.threads == b.threads && a.vaeChunk == b.vaeChunk &&
@@ -372,13 +404,54 @@ class EngineController(
     private val flashWindow = Regex("""\[Render\] Window: frames (\d+) to (\d+)""")
     private val flashAudio = Regex("""\[Render\] Audio: frames (\d+) to (\d+)""")
 
+    private val flashLoad = Regex("""\[Load] (\w+) backend: (\S+) \(CPU threads: \d+(, ACE_CPU_STAGES)?""")
+    private val flashDecBackend = Regex("""\[AudioDecoder] Backend: ([^,]+)""")
+    private val flashChunk = Regex("""\[AudioDecoder] Chunk (\d+)/(\d+): frames (\d+) to (\d+) of (\d+)""")
+
     private fun onLine(raw: String) {
         appendLog(raw)
-        if (runningFlash) {
-            val total = expectedCodes
-            flashMusic.find(raw)?.let { _progress.value = EngineProgress("Composing", it.groupValues[1].toInt(), total); return }
-            flashWindow.find(raw)?.let { _progress.value = EngineProgress("Synthesizing", it.groupValues[2].toInt(), total); return }
-            flashAudio.find(raw)?.let { _progress.value = EngineProgress("Decoding audio", it.groupValues[2].toInt(), total); return }
+        if (runningFlash) synchronized(flash) {
+            val expected = expectedCodes
+            flashLoad.find(raw)?.let {
+                val name = it.groupValues[2].let { b -> if (it.groupValues[3].isNotEmpty()) "$b (pinned)" else b }
+                flash.backends[it.groupValues[1]] = name
+                if (_progress.value == null) _progress.value = EngineProgress("Loading model")
+                return
+            }
+            flashDecBackend.find(raw)?.let { m ->
+                flash.backends.putIfAbsent("AudioDecoder", m.groupValues[1].trim())
+                _progress.value = EngineProgress("Decoding audio" + flash.on("AudioDecoder"), 0, 0)
+                return
+            }
+            flashMusic.find(raw)?.let { _progress.value = EngineProgress("Composing" + flash.on("LM"), it.groupValues[1].toInt(), expected); return }
+            flashWindow.find(raw)?.let {
+                val a = it.groupValues[1].toInt(); val b = it.groupValues[2].toInt()
+                flash.windows += intArrayOf(a, b)
+                _progress.value = EngineProgress("Synthesizing" + flash.on("DiT"), b, flash.total(expected))
+                return
+            }
+            if (raw.contains("[Pipeline] Stage: AudioDecoder")) {
+                _progress.value = EngineProgress("Decoding audio" + flash.on("AudioDecoder"), 0, flash.total(expected))
+                return
+            }
+            flashChunk.find(raw)?.let {
+                // Chunk frames count from the start of the window being decoded.
+                val win = flash.windows.getOrNull(flash.decoded)
+                val total = flash.total(expected)
+                val abs = (win?.get(0) ?: 0) + it.groupValues[4].toInt()
+                _progress.value = if (total > 0) EngineProgress("Decoding audio" + flash.on("AudioDecoder"), abs, total)
+                    else EngineProgress("Decoding audio" + flash.on("AudioDecoder"), it.groupValues[1].toInt(), it.groupValues[2].toInt())
+                return
+            }
+            flashAudio.find(raw)?.let {
+                flash.decoded++
+                _progress.value = EngineProgress("Decoding audio" + flash.on("AudioDecoder"), it.groupValues[2].toInt(), flash.total(expected))
+                return
+            }
+            if (raw.contains("[Pipeline] Generated")) {
+                _progress.value = EngineProgress("Saving the file")
+                return
+            }
         }
         ditStep.find(raw)?.let {
             _progress.value = EngineProgress("Synthesizing", it.groupValues[1].toInt(), it.groupValues[2].toInt())
@@ -407,6 +480,9 @@ class EngineController(
             while (ring.size > LOG_LINES) ring.removeFirst()
             _log.value = ring.toList()
             capture?.let { if (it.size < 20_000) it.add(clean) }
+            captureOut?.let { w ->
+                runCatching { w.write(clean); w.write("\n"); w.flush() }.onFailure { captureOut = null }
+            }
             writeToFile(clean)
         }
     }

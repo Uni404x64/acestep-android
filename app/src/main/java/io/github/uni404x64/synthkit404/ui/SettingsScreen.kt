@@ -304,8 +304,8 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit, expert
                         onA = { v -> app.settings.update { it.copy(flashVaeChunk = v.coerceIn(16, 2048)) } },
                         onB = { v -> app.settings.update { it.copy(flashVaeOverlap = v.coerceIn(0, 256)) } },
                     )
-                    TextButton(onClick = { app.settings.update { it.copy(flashVaeChunk = 64, flashVaeOverlap = 16) } }) {
-                        Text("Reset Flash tiles to 64 / 16")
+                    TextButton(onClick = { app.settings.update { it.copy(flashVaeChunk = 96, flashVaeOverlap = 16) } }) {
+                        Text("Reset Flash tiles to 96 / 16")
                     }
                     Text("Keep the overlap at 16 or more: less degrades the audio. These are Flash's own; ACE-Step keeps ${s.vaeChunk} / ${s.vaeOverlap}.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

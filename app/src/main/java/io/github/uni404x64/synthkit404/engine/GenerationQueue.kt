@@ -85,6 +85,13 @@ data class GenJob(
  */
 const val GENERATION_LOG = "generation.log"
 
+/** meta.json "status" of an entry without a song: "running" while it renders, then "cancelled" or "failed". */
+const val STATUS = "status"
+const val STATUS_RUNNING = "running"
+const val STATUS_CANCELLED = "cancelled"
+const val STATUS_FAILED = "failed"
+const val ERROR = "error"
+
 class GenerationQueue(
     private val context: Context,
     private val engine: EngineController,
@@ -106,7 +113,22 @@ class GenerationQueue(
 
     val libraryDir: File get() = File(context.filesDir, "library").apply { mkdirs() }
 
+    /** The library folder of the render in progress: made at its start, so a cancel or failure keeps an entry. */
+    @Volatile private var currentDir: File? = null
+
     init {
+        // A render that was still running when the app last closed can't finish now: mark it failed.
+        runCatching {
+            libraryDir.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }.forEach { d ->
+                val meta = readMeta(d) ?: return@forEach
+                if (meta[STATUS]?.jsonPrimitive?.contentOrNull == STATUS_RUNNING) {
+                    writeMeta(d, JsonObject(meta + mapOf(
+                        STATUS to JsonPrimitive(STATUS_FAILED),
+                        ERROR to JsonPrimitive("The app closed before this render finished."),
+                    )))
+                }
+            }
+        }
         worker = scope.launch {
             for (id in channel) runJob(id)
         }
@@ -200,14 +222,21 @@ class GenerationQueue(
         val started = System.currentTimeMillis()
         EngineService.acquire(context, EngineService.Reason.RENDER)
         engine.resetProgress()
-        engine.startCapture()
+        // The entry exists from the first second: its log is written line by line as the render goes.
+        val dir = runCatching { startEntry(job, started) }.getOrNull()
+        currentDir = dir
+        engine.startCapture(dir?.let { File(it, GENERATION_LOG) })
         engine.note("Render ${job.id} start: " + renderSummary() + " | " + schedInfo())
         engine.byobSummary?.let { engine.note("BYOB before this render: $it"); engine.byobSummary = null }
         val progressWatcher = scope.launch {
             var lastStage = ""
+            var stageAt = started
             engine.progress.collect { p ->
                 if (p != null && p.stage != lastStage) {
+                    val now = System.currentTimeMillis()
+                    if (lastStage.isNotEmpty()) engine.note("Stage done: $lastStage in ${clock(now - stageAt)}")
                     lastStage = p.stage
+                    stageAt = now
                     engine.note("Stage ${p.stage} | " + schedInfo())
                 }
                 if (p != null) {
@@ -314,16 +343,20 @@ class GenerationQueue(
             val took = System.currentTimeMillis() - started
             engine.note("Render ${job.id} done in ${took / 1000}s | " + schedInfo())
             // Per-song log sidecar: lives in the track's folder, so deleting the song deletes it too.
-            runCatching { File(track.dir, GENERATION_LOG).writeText(engine.stopCapture()) }
+            engine.stopCapture().let { log -> if (track.dir != currentDir || !File(track.dir, GENERATION_LOG).isFile) runCatching { File(track.dir, GENERATION_LOG).writeText(log) } }
             setState(id, GenState.Done(track, took))
             if (!io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground) {
                 ResultNotifier.trackReady(context, track, took)
             }
         } catch (c: CancellationException) {
+            engine.note("Render ${job.id} cancelled after ${clock(System.currentTimeMillis() - started)}")
+            endEntry(dir, STATUS_CANCELLED, "Cancelled", started)
             setState(id, GenState.Cancelled)
             throw c
         } catch (t: Throwable) {
             if (cancelRequested) {
+                engine.note("Render ${job.id} cancelled after ${clock(System.currentTimeMillis() - started)}")
+                endEntry(dir, STATUS_CANCELLED, "Cancelled", started)
                 setState(id, GenState.Cancelled)
             } else {
                 val crashed = engine.state.value is EngineState.Crashed ||
@@ -333,10 +366,18 @@ class GenerationQueue(
                     else -> t.message ?: t.javaClass.simpleName
                 }
                 engine.note("Render failed: ${t.javaClass.simpleName}: ${t.message}")
+                endEntry(dir, STATUS_FAILED, msg, started)
                 setState(id, GenState.Failed(msg, engine.tail(20), crashed))
             }
         } finally {
-            engine.stopCapture()   // no-op after a Done; drops a failed or cancelled job's lines
+            engine.stopCapture()   // closes this render's generation.log
+            // A two-stage draft is not a song yet: its entry goes (Edit & Synthesize makes a new one).
+            val st = _jobs.value.firstOrNull { it.id == id }?.state
+            if (dir != null && (st is GenState.Draft || st is GenState.Running || st is GenState.Queued)) {
+                if (st is GenState.Draft) runCatching { dir.deleteRecursively() }
+                else endEntry(dir, STATUS_FAILED, "The render stopped without a result.", started)
+            }
+            currentDir = null
             progressWatcher.cancel()
             currentRemoteId = null
             currentLocalId = -1
@@ -568,20 +609,74 @@ class GenerationQueue(
         val track = saveTrack(req, body, null, Part(audio.contentType, "audio", audio.body), latent, job.backend, took, extra)
         replay?.let { runCatching { File(track.dir, FlashEngine.REPLAY_FILE).writeText(it.toString()) } }
         engine.note("Render ${job.id} done in ${took / 1000}s (Flash) | " + schedInfo())
-        runCatching { File(track.dir, GENERATION_LOG).writeText(engine.stopCapture()) }
+        engine.stopCapture().let { log -> if (track.dir != currentDir || !File(track.dir, GENERATION_LOG).isFile) runCatching { File(track.dir, GENERATION_LOG).writeText(log) } }
         setState(id, GenState.Done(track, took))
         if (!io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground) {
             ResultNotifier.trackReady(context, track, took)
         }
     }
 
+    /** The entry of a render that starts now: meta.json says "running" until it ends. */
+    private fun startEntry(job: GenJob, started: Long): File {
+        val dir = File(libraryDir, started.toString()).apply { mkdirs() }
+        val req = job.request
+        val s = settings.value
+        val title = req.title.trim().ifEmpty { req.caption.trim().ifEmpty { "Untitled" } }.take(80)
+        val request = job.preset ?: job.flashReplay ?: req.toAceRequest(s.lmModel, s.ditModel)
+        File(dir, "request.json").writeText(request.toString())
+        writeMeta(dir, buildJsonObject {
+            put(STATUS, STATUS_RUNNING)
+            put("title", title)
+            if (req.title.isNotBlank()) put("song_title", req.title.trim().take(80))
+            put("created_at", started)
+            put("backend", job.backend.id)
+            put("engine", job.engine)
+            put("seed", req.seed)
+            put("ui_prompt", req.uiPrompt)
+            put("ui_tags", JsonArray(req.uiTags.map { JsonPrimitive(it) }))
+            put("task_type", req.taskType)
+            job.flashDit?.let { put("flash_dit", it) }
+        })
+        return dir
+    }
+
+    /** A render that ended without a song: the entry stays, marked, with its log. */
+    private fun endEntry(dir: File?, status: String, message: String, started: Long) {
+        dir ?: return
+        runCatching {
+            if (dir.listFiles().orEmpty().any { it.name.startsWith("track.") }) return
+            val meta = readMeta(dir) ?: JsonObject(emptyMap())
+            if (meta[STATUS]?.jsonPrimitive?.contentOrNull != STATUS_RUNNING) return
+            writeMeta(dir, JsonObject(meta + mapOf(
+                STATUS to JsonPrimitive(status),
+                ERROR to JsonPrimitive(message.take(500)),
+                "took_ms" to JsonPrimitive(System.currentTimeMillis() - started),
+            )))
+        }
+    }
+
+    private fun readMeta(d: File): JsonObject? = File(d, "meta.json").takeIf { it.isFile }
+        ?.let { runCatching { Json.parseToJsonElement(it.readText()).jsonObject }.getOrNull() }
+
+    private fun writeMeta(d: File, meta: JsonObject) {
+        val f = File(d, "meta.json")
+        val tmp = File(d, "meta.json.tmp")
+        tmp.writeText(meta.toString())
+        if (!tmp.renameTo(f)) { f.writeText(meta.toString()); tmp.delete() }
+    }
+
+    private fun clock(ms: Long): String = (ms / 1000).let { "${it / 60}:${"%02d".format(it % 60)}" }
+
     private fun saveTrack(
         req: CreateRequest, ace: JsonObject, stage1: JsonObject?,
         audio: Part, latent: Part?, backend: Backend, tookMs: Long,
         extra: JsonObject? = null,
     ): Track {
-        val now = System.currentTimeMillis()
-        val dir = File(libraryDir, now.toString()).apply { mkdirs() }
+        // Never a silent finish: an empty file is a failed render, not a song.
+        if (audio.body.isEmpty()) throw IOException("The engine returned an empty audio file")
+        val jobDir = currentDir
+        val now = jobDir?.name?.toLongOrNull() ?: System.currentTimeMillis()
+        val dir = (jobDir ?: File(libraryDir, now.toString())).apply { mkdirs() }
         val ext = if (audio.contentType.contains("wav")) "wav" else "mp3"
         val audioFile = File(dir, "track.$ext").apply { writeBytes(audio.body) }
         File(dir, "request.json").writeText(ace.toString())

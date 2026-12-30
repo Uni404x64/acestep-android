@@ -96,7 +96,8 @@ fun HistoryPanel(onReapplied: () -> Unit) {
     val ui by app.ui.state.collectAsStateWithLifecycle()
     val jobs by app.queue.jobs.collectAsStateWithLifecycle()
     val player by app.player.ui.collectAsStateWithLifecycle()
-    val doneCount = jobs.count { it.state is GenState.Done }
+    // Re-read the library when a render ends any way (a cancelled or failed one leaves an entry too).
+    val doneCount = jobs.count { it.state is GenState.Done || it.state is GenState.Failed || it.state is GenState.Cancelled }
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     var more by remember { mutableStateOf<LibraryItem?>(null) }
     var undo by remember { mutableStateOf<LibraryItem?>(null) }
@@ -184,6 +185,14 @@ fun HistoryPanel(onReapplied: () -> Unit) {
                 }
             }
             items(songs, key = { it.id }) { item ->
+                if (item.stopped) {
+                    StoppedRow(item, onEdit = {
+                        app.workspace.update { item.toWorkspace(it) }
+                        Toast.makeText(context, "Loaded into Create", Toast.LENGTH_SHORT).show()
+                        onReapplied()
+                    }, onDelete = { delete(item) })
+                    return@items
+                }
                 val fav = item.id in ui.favoriteTracks
                 val open = expanded == item.id
                 val mine = player.track?.audio == item.track.audio
@@ -492,6 +501,28 @@ private fun FlashTakeControls(item: LibraryItem, onQueued: () -> Unit) {
                 Toast.makeText(context, "Flash new take queued", Toast.LENGTH_SHORT).show()
                 onQueued()
             })
+        }
+    }
+}
+
+/** A render that was cancelled or failed: kept in the Library for its log, with Edit and try again. */
+@Composable
+private fun StoppedRow(item: LibraryItem, onEdit: () -> Unit, onDelete: () -> Unit) {
+    val p = LocalPalette.current
+    val cancelled = item.status == io.github.uni404x64.synthkit404.engine.STATUS_CANCELLED
+    GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
+        Text(item.track.title, color = p.text, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val took = item.track.tookMs / 1000
+        Text(
+            (if (cancelled) "Cancelled" else "Failed") + " · " + stamp(item.track.createdAt) +
+                (if (took > 0) " · after ${took / 60}:${"%02d".format(took % 60)}" else ""),
+            color = if (cancelled) p.text2 else p.red, fontSize = 13.sp,
+        )
+        if (!cancelled && item.error.isNotBlank()) Text(item.error, color = p.text2, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        GenerationLogSection(item.track.dir)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostButton("Edit and try again", onClick = onEdit, modifier = Modifier.weight(1f))
+            GhostButton("Delete", onClick = onDelete, color = p.red)
         }
     }
 }

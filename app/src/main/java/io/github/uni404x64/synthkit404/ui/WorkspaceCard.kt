@@ -596,11 +596,13 @@ private fun ProgressCard(st: GenState.Running, waiting: Int, flash: String?, onC
                     Text("${secs / 60}:${"%02d".format(secs % 60)}", color = p.accent, fontFamily = Mono,
                         fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(10.dp))
+                    // Flash stages carry their backend ("Decoding audio on CPU (pinned)").
+                    val on = st.stage.substringAfter(" on ", "").ifBlank { null }?.let { " on $it" }.orEmpty()
                     val stage = when {
                         st.stage.startsWith("Starting") || st.stage.startsWith("Loading") -> "Loading models"
-                        st.stage.startsWith("Composing") || st.stage.startsWith("Writing") -> "Planning"
-                        st.stage.startsWith("Synth") -> "Rendering"
-                        st.stage.startsWith("Decoding") -> "Decoding audio"
+                        st.stage.startsWith("Composing") || st.stage.startsWith("Writing") -> "Planning$on"
+                        st.stage.startsWith("Synth") -> "Rendering$on"
+                        st.stage.startsWith("Decoding") -> "Decoding audio$on"
                         else -> st.stage
                     }
                     Text(stage + (st.fraction?.let { ", ${(it * 100).toInt()}%" } ?: ""), color = p.text2, fontSize = 14.sp,

@@ -48,7 +48,7 @@ data class EngineSettings(
     val flashDecoder: String = "",
     /** --low-vram: one model resident at a time (no streaming). */
     val flashLowVram: Boolean = true,
-    val flashVaeChunk: Int = 64,
+    val flashVaeChunk: Int = 96,
     val flashVaeOverlap: Int = 16,
     /** "same" (the backend above) or "cpu", per stage. */
     val flashLmDevice: String = "same",

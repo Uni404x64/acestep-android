@@ -31,7 +31,7 @@ class ByobTest {
         assertFalse(p.contains("SCHEMA_VALID_JSON_SNAPSHOT"))
         assertFalse(p.contains("<!--"))
         assertFalse(p.contains("dusty rhodes"))
-        assertTrue(p.startsWith("ACE-Step 1.5 input. One json code block per track"))
+        assertTrue(p.startsWith("ACE-Step 1.5 input. One json code block (default: 1 track). Only output multiple blocks (up to 5) if I explicitly ask for a batch or multiple tracks."))
         assertTrue(p.endsWith("The last five accept null = engine picks."))
         assertTrue(p.contains("\"bpm\": 30-300"))
         assertFalse(p.contains("ENGINE FIELDS"))

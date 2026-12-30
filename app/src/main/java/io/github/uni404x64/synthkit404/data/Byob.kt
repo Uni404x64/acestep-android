@@ -34,7 +34,7 @@ object Byob {
     // Tool description only (Uni's 2026-12-29 spec, checked against the code). Raw string, so
     // the bot sees the literal text.
     private val SYSTEM_PROMPT = """
-ACE-Step 1.5 input. One json code block per track; Batch takes up to 5.
+ACE-Step 1.5 input. One json code block (default: 1 track). Only output multiple blocks (up to 5) if I explicitly ask for a batch or multiple tracks.
 
 "title": the song's name, a few words; required on every new track
 "test_label": name shown in the Batch list and the paste report
