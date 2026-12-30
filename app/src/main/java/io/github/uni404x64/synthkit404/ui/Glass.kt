@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -230,3 +231,40 @@ fun DimText(text: String, modifier: Modifier = Modifier, mono: Boolean = false) 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: () -> Unit): Modifier =
     this.then(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick))
+
+/**
+ * A panel over the screen with a title and Done: the controls behind a row
+ * (Tune) or a song's More menu (Library). Tap outside or Done to close.
+ */
+@Composable
+fun PanelDialog(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val p = LocalPalette.current
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 40.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.96f)))
+                .border(1.dp, p.border, RoundedCornerShape(18.dp)),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = p.accent, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f),
+                    maxLines = 2)
+                Box(
+                    Modifier.defaultMinSize(minHeight = 48.dp, minWidth = 48.dp).clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onClose).padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text("Done", color = p.accent, fontWeight = FontWeight.SemiBold) }
+            }
+            Column(
+                Modifier.fillMaxWidth().weight(1f, fill = false)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content,
+            )
+        }
+    }
+}

@@ -15,8 +15,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -98,6 +96,7 @@ private fun TuneScreen() {
     val turbo = ModelCatalog.isTurbo(dit)
     val flashOn = es.isFlash
     var sheet by rememberSaveable { mutableStateOf<TuneSheet?>(null) }
+    val lang = g.vocalLanguage.trim()
     fun set(block: (GenSettings) -> GenSettings) = app.workspace.updateGen(block)
 
     Column(
@@ -139,7 +138,6 @@ private fun TuneScreen() {
         }
 
         // Everything else: rows that open their controls.
-        val lang = g.vocalLanguage.trim()
         val adapterLabel = ws.adapter.ifBlank { "None" }.removeSuffix(".safetensors")
         val seedLabel = if (g.seed.trim() == "-1" || g.seed.isBlank()) "Random" else g.seed.trim()
         val knobsCustom = g.steps.isNotBlank() || g.shift.isNotBlank() || g.guidance.isNotBlank() ||
@@ -183,7 +181,7 @@ private fun TuneScreen() {
     }
 
     sheet?.let { which ->
-        TuneDialog(which.title, onClose = { sheet = null }) {
+        PanelDialog(which.title, onClose = { sheet = null }) {
             when (which) {
                 TuneSheet.KEY -> {
                     val (root, minor) = KeyScale.parse(g.keyScale)
@@ -318,34 +316,6 @@ private fun NavRow(title: String, value: String, modifier: Modifier = Modifier, 
 @Composable
 private fun RowDivider() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(LocalPalette.current.border))
-}
-
-/** The controls behind a Tune row, in a panel over the screen. Tap outside or Done to close. */
-@Composable
-private fun TuneDialog(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
-    val p = LocalPalette.current
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 40.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.96f)))
-                .border(1.dp, p.border, RoundedCornerShape(18.dp)),
-        ) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = p.accent, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                Box(
-                    Modifier.defaultMinSize(minHeight = 48.dp, minWidth = 48.dp).clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onClose).padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text("Done", color = p.accent, fontWeight = FontWeight.SemiBold) }
-            }
-            Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) { content() }
-        }
-    }
 }
 
 /** Card with an icon, a title and the current value on the right. */
