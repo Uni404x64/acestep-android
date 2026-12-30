@@ -123,19 +123,41 @@ class EngineController(
     @Volatile private var expectedExit = false
     private var client: MusicEngineClient? = null
 
+    /**
+     * Set when a model file lands in the model folder while the engine runs
+     * (a download or a GGUF import). ace-server reads the folder only at
+     * start, so the next job restarts it instead of failing on "not found".
+     */
+    @Volatile private var modelsChanged = false
+
+    fun markModelsChanged() {
+        if (process?.isAlive == true) {
+            modelsChanged = true
+            note("Model folder changed; the engine restarts before the next job")
+        }
+    }
+
     /** Returns a client for a running engine, starting or restarting it if needed. */
     suspend fun ensureRunning(): MusicEngineClient = lock.withLock {
         val s = settings.value
         val st = _state.value
         val p = process
-        if (st is EngineState.Ready && p != null && p.isAlive && sameLaunch(startedWith, s)) {
+        if (st is EngineState.Ready && p != null && p.isAlive && sameLaunch(startedWith, s) && !modelsChanged) {
             return@withLock client!!
         }
+        modelsChanged = false
         stopLocked()
         startLocked(s)
     }
 
     suspend fun stop() = lock.withLock { stopLocked() }
+
+    /** Restart before the next job: used when the running server can't see a model that is on disk. */
+    suspend fun restart(): MusicEngineClient = lock.withLock {
+        stopLocked()
+        modelsChanged = false
+        startLocked(settings.value)
+    }
 
     /** Kill now (used by Cancel when the server does not let go, and to reclaim RAM). */
     suspend fun kill() = lock.withLock { stopLocked(force = true) }

@@ -66,6 +66,7 @@ object FlashImport {
             }
         }
         app.engine.note("Flash import: " + lines.joinToString(" | "))
+        if (lines.any { it.startsWith("✓") }) app.engine.markModelsChanged()
         lines.joinToString("\n")
     }
 

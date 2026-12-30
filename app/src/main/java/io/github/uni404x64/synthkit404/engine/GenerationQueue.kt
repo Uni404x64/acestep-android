@@ -232,7 +232,7 @@ class GenerationQueue(
                 }
                 return
             }
-            val client = engine.ensureRunning()
+            val client = modelsVisible(engine.ensureRunning())
             val s = settings.value
             // DiT only: the Skip-LM switch, or a source-audio task (cover /
             // repaint / extend), which conditions on the source, not LM codes.
@@ -456,6 +456,26 @@ class GenerationQueue(
                 JobStatus.RUNNING -> delay(500)
             }
         }
+    }
+
+    /**
+     * Belt and braces for a model that landed after ace-server started: its
+     * registry is read only at start. If the LM or DiT this job asks for is
+     * on disk but missing from GET /props, restart before /lm so the job
+     * doesn't burn a whole LM pass and then fail on "DiT not found".
+     */
+    private suspend fun modelsVisible(client: MusicEngineClient): MusicEngineClient {
+        val s = settings.value
+        val props = runCatching { client.props() }.getOrNull() ?: return client
+        val models = props["models"] as? JsonObject ?: return client
+        fun names(k: String) = (models[k] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet().orEmpty()
+        val onDisk = io.github.uni404x64.synthkit404.SynthKitApp.instance.models.localModels().map { it.name }.toSet()
+        val want = listOf(s.lmModel to names("lm"), effectiveDit(s) to names("dit"))
+        val missing = want.filter { (n, seen) -> n.isNotBlank() && n in onDisk && n !in seen }.map { it.first }
+        if (missing.isEmpty()) return client
+        engine.note("The engine can't see ${missing.joinToString()} yet (added after it started); restarting it first")
+        return engine.restart()
     }
 
     /**

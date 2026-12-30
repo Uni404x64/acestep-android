@@ -56,7 +56,7 @@ fun CrashReportDialog() {
                 Text("Here's the report. Copy or share it so the bug can be fixed.",
                     style = MaterialTheme.typography.bodyMedium)
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text(text, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    androidx.compose.foundation.text.selection.SelectionContainer { Text(text, fontFamily = FontFamily.Monospace, fontSize = 10.sp) }
                 }
             }
         },
@@ -84,13 +84,17 @@ fun CrashPanel() {
         }
         crash?.let { c ->
             Text("Last crash", style = MaterialTheme.typography.labelLarge)
-            Text(c.take(4000), fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(c.take(4000), fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         nonFatal?.let { n ->
             Text("Recovered problems", style = MaterialTheme.typography.labelLarge)
-            Text(n.takeLast(4000), fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(n.takeLast(4000), fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (crash != null || nonFatal != null) {
             val all = listOfNotNull(crash, nonFatal).joinToString("\n\n")

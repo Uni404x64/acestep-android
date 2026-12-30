@@ -101,7 +101,8 @@ data class Workspace(
     fun caption(): String = (activeTags + prompt.trim()).filter { it.isNotBlank() }.joinToString(", ")
 
     fun toRequest(): CreateRequest = CreateRequest(
-        caption = caption().ifBlank { "instrumental" },
+        // An empty caption is sent as "instrumental" only when the song has no vocals to sing.
+        caption = caption().ifBlank { if (lyrics.isBlank() || lyrics.trim() == "[Instrumental]") "instrumental" else "" },
         lyrics = lyrics,
         durationSec = gen.duration.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 600) ?: 0,
         bpm = gen.bpm.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 300) ?: 0,

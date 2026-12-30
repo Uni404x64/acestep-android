@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
 import io.github.uni404x64.synthkit404.engine.Backend
@@ -78,6 +79,7 @@ fun OutputPanel() {
                                 GhostButton("💾 Save to…", onClick = { saveTo(st.track) }, modifier = Modifier.weight(1f))
                                 GhostButton("Share", onClick = { shareTrack(context, st.track) }, modifier = Modifier.weight(1f))
                             }
+                            GenerationLogSection(st.track.dir)
                         }
                         is GenState.Failed -> {
                             var showLog by remember { mutableStateOf(false) }
@@ -91,8 +93,18 @@ fun OutputPanel() {
                                     GhostButton("Retry on OpenCL", onClick = { app.queue.retryOn(job, Backend.OPENCL) }, modifier = Modifier.weight(1f))
                                 }
                             }
-                            TextButton(onClick = { showLog = !showLog }) { Text(if (showLog) "Hide log" else "Show log") }
-                            if (showLog) DimText(st.diagnostics, mono = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GhostButton(if (showLog) "Hide log" else "Show log", onClick = { showLog = !showLog }, modifier = Modifier.weight(1f))
+                                GhostButton("Copy log", onClick = {
+                                    copyPlain(context, st.message + "\n\n" + st.diagnostics)
+                                    Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
+                                })
+                            }
+                            if (showLog) {
+                                androidx.compose.foundation.text.selection.SelectionContainer {
+                                    Text(st.diagnostics, color = p.text2, fontFamily = Mono, fontSize = 11.sp, lineHeight = 13.sp)
+                                }
+                            }
                         }
                         GenState.Cancelled -> DimText("Cancelled")
                         is GenState.Draft -> DimText("📝 Stage 1 draft ready after ${st.tookMs / 1000}s. Edit & Synthesize it on the main screen.")

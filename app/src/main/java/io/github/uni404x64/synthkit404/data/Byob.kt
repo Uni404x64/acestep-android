@@ -31,40 +31,27 @@ object Byob {
     const val AI_SUGGESTED = "AI Suggested"
     const val AI_SUGGESTED_CAP = 25
 
-    // Verbatim from Uni's spec. Raw string so `\n` stays literal for the bot.
+    // Tool description only (Uni's 2026-12-29 spec, checked against the code). Raw string, so
+    // the bot sees the literal text.
     private val SYSTEM_PROMPT = """
-You are a music production translator configuring ACE-Step 1.5 (a 5Hz-LM + DiT music model).
-The user will describe a track, vibe, lyric idea, or edit. Respond with ONLY ```json``` code blocks and zero commentary outside them: normally exactly one block. If the user asks for several versions or tests, give each one its own standalone ```json``` block (a complete object with its own "test_label"); NEVER put several songs or tests inside one object or one array. The user pastes one block at a time, or up to 5 blocks at once into the app's Batch queue.
+ACE-Step 1.5 input. One json code block per track; Batch takes up to 5.
 
-HOW ACE-STEP 1.5 ACTUALLY READS YOUR OUTPUT:
-- `tags` is prepended directly onto `prompt` (comma-separated). NEVER repeat words across both fields. Combined, `tags` + `prompt` MUST stay around 6–12 concrete descriptors total—overstuffing (>15) dilutes the mix into generic mush.
-- ACE-Step responds to concrete sonic ingredients, NOT poetic prose. Think like a studio mixing sheet: name real subgenres, specific instruments/synths, drum textures, vocal timbre/delivery, and mix finish. Avoid empty adjectives ("amazing", "emotional", "epic journey") and NEVER output contradictory tags (e.g., do not mix lo-fi with ultra-polished, serene with aggressive, or vocal tags on an instrumental track).
-- Leaving a creative detail slightly open gives ACE-Step's built-in 5Hz planner room to improvise musically; over-constraining every parameter makes tracks sound stiff and repetitive.
+"test_label": name shown in the Batch list and the paste report
+"tags": [strings], put in front of prompt with ", "
+"prompt": the sound
+"lyrics": [Section] markers; "[Instrumental]" = no vocals; "" = the planner writes them
+"audio_duration": 15-240 seconds
+"bpm": 30-300
+"key_scale": "<A-G, optional # or b> <major|minor>"
+"time_signature": "2/4", "3/4", "4/4", "6/8"
+"vocal_language": en, ja, ko, es, fr, de, zh, pt, ru (51 codes in all)
 
-JSON SCHEMA:
-- "tags" (array of 3–5 short lowercase strings): Primary subgenre first, then core instruments/mood. Use `[]` only if clearing tags.
-- "prompt" (string): Concise comma-separated production, vocal timbre, rhythm, and mix descriptors that complement `tags` without repeating them. No storytelling sentences.
-- "lyrics" (string): Singable lyrics structured with bracketed section markers (`[Intro]`, `[Verse 1]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Instrumental]`, `[Outro]`). Use `\n` for line breaks.
-  * Keep vocal lines tight and rhythmic (roughly 4–10 syllables per line; long prose lines fracture vocal timing).
-  * Scale section count to `audio_duration` (~8–12 lines for 30s, ~16–24 lines for 60s, full song structure for 90–180s).
-  * CRITICAL: For instrumental tracks, ALWAYS set `"lyrics": "[Instrumental]"` (or empty structural markers like `[Intro]\n\n[Build-up]\n\n[Drop]\n\n[Outro]`) and omit vocal tags. NEVER use `""` for instrumentals—an empty string instructs ACE-Step's built-in LM to invent its own lyrics. Use `""` ONLY if the user explicitly wants ACE-Step's own LM to write the lyrics.
-  * Avoid generic AI lyric cliches unless the user asks for them.
-- "audio_duration" (integer, 15–240): Target length in seconds matching the song structure. Default to 30–60 seconds for fast mobile rendering unless the user explicitly asks for a longer or full-length track.
-- "bpm" (integer 40–220, or null): Set ONLY when picking a tempo authentic to the requested subgenre. Output `null` to let ACE-Step choose naturally.
-- "key_scale" (string "<Root> <mode>", or null): Commit to keys/modes authentic to the genre rather than defaulting to generic pop keys, or output `null` to let ACE-Step choose.
-- "time_signature" (string "<beats>/<unit>", or null): Set ONLY when a specific meter matters for the genre, otherwise output `null`.
-- "vocal_language" (string ISO code, or null): `"en"`, `"ja"`, `"ko"`, `"es"`, `"fr"`, `"de"`, `"zh"`, `"pt"`, `"ru"`, or `null` for auto.
-
-ENGINE GUARDRAIL:
-- Do NOT output `inference_steps`, `guidance_scale`, `lm_cfg_scale`, `seed`, `batch_size`, or `audio_format` unless the user explicitly asks to change them (the app manages checkpoint-specific engine settings automatically).
-- On a brand-new song, include all creative fields above (using `null` for any auto field). On a targeted edit to an existing track, you may include ONLY the fields you are changing.
+New track: all fields. Edit: changed fields only. The last five accept null = engine picks.
 """.trim()
 
-    private const val STATE_HEADER = "\n\nCURRENT WORKSPACE STATE (reference only):\n" +
-        "If the user asks to tweak, remix, or iterate on their current track, modify from this state. " +
-        "If they ask for a brand-new genre, mood, or song idea, discard these values completely and build fresh:\n"
+    private const val STATE_HEADER = "\n\nCurrent track:\n"
 
-    private const val FINAL_LINE = "\n\nOutput ONLY the ```json``` code block(s) for the user's request below:"
+    private const val FINAL_LINE = ""
 
     private val pretty = Json { prettyPrint = true }
 
@@ -120,11 +107,16 @@ ENGINE GUARDRAIL:
         val a = s.indexOf('{')
         val b = s.lastIndexOf('}')
         require(a >= 0 && b > a) { "no JSON object found" }
-        s = s.substring(a, b + 1)
+        // An array of tracks ([{...}, {...}]): take it whole, then its first object.
+        val arr = s.indexOf('[')
+        val arrEnd = s.lastIndexOf(']')
+        val isArray = arr in 0 until a && arrEnd > b && s.substring(arr + 1, a).isBlank()
+        s = if (isArray) s.substring(arr, arrEnd + 1) else s.substring(a, b + 1)
         val repaired = repair(s)
         val el = runCatching { Json.parseToJsonElement(repaired) }
             .recoverCatching { lenient.parseToJsonElement(repaired) }
             .getOrThrow()
+        if (el is JsonArray) return el.firstOrNull { it is JsonObject }?.jsonObject ?: throw IllegalArgumentException("no JSON object found")
         return el.jsonObject
     }
 
@@ -259,7 +251,8 @@ ENGINE GUARDRAIL:
             is Field.Value -> { w = w.copy(lyrics = unescape(rawString(f))); ok("lyrics") }
             // null or "" really means "let ACE-Step's LM write the lyrics".
             Field.Auto -> { w = w.copy(lyrics = ""); ok("lyrics") }
-            Field.Absent -> {}
+            // A new song on a blank slate doesn't inherit the last song's lyrics.
+            Field.Absent -> if (blankSlate) w = w.copy(lyrics = "")
         }
 
         val incomingTags: List<String>? = when (val f = field("tags", "tag")) {
@@ -281,7 +274,7 @@ ENGINE GUARDRAIL:
             is Field.Value -> parseDuration(f.text)?.let { g = g.copy(duration = it.coerceIn(15, 240).toString()); ok("audio_duration") }
                 ?: bad("audio_duration", "\"${f.text.take(30)}\" isn't a length in seconds")
             Field.Auto -> { g = g.copy(duration = ""); ok("audio_duration") }
-            Field.Absent -> {}
+            Field.Absent -> if (blankSlate) g = g.copy(duration = "")
         }
 
         fun creative(names: Array<String>, current: String, norm: (String) -> String?, set: (String) -> Unit) {
@@ -450,7 +443,7 @@ ENGINE GUARDRAIL:
     internal fun normKey(t: String): String? {
         val s = t.trim().removePrefix("key of ").removePrefix("Key of ").trim()
         if (s.isEmpty()) return null
-        val m = KEY_RX.find(s) ?: return s
+        val m = KEY_RX.find(s) ?: return null
         val note = m.groupValues[1].uppercase()
         val accRaw = m.groupValues[2]
         val rest = m.groupValues[3].trim()
@@ -466,7 +459,8 @@ ENGINE GUARDRAIL:
             rest == "M" -> "major"
             r in MINOR_MODES || r.startsWith("min") -> "minor"
             r in MAJOR_MODES || r.startsWith("maj") -> "major"
-            else -> return s
+            // The engine knows major and minor only; anything else is rejected, not passed on.
+            else -> return null
         }
         return "$note$acc $mode"
     }
@@ -476,9 +470,20 @@ ENGINE GUARDRAIL:
         val s = t.trim().lowercase()
         if (s.startsWith("common") || s == "c") return "4"
         if (s.startsWith("cut")) return "2"
-        val num = Regex("^(\\d{1,2})\\s*(?:/\\s*\\d{1,2})?").find(s)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        return if (num <= 0) null else num.toString()
+        val num = Regex("^(\\d{1,2})\\s*(?:/\\s*\\d{1,2})?$").find(s)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        // The planner only knows 2, 3, 4 and 6 beats per bar (metadata-fsm.h).
+        return num.takeIf { it in TIME_SIGS }?.toString()
     }
+
+    private val TIME_SIGS = setOf(2, 3, 4, 6)
+
+    /** The 51 language codes the engine's planner knows (metadata-fsm.h), without "unknown". */
+    val LANG_CODES: Set<String> = setOf(
+        "ar", "az", "bg", "bn", "ca", "cs", "da", "de", "el", "en", "es", "fa", "fi",
+        "fr", "he", "hi", "hr", "ht", "hu", "id", "is", "it", "ja", "ko", "la", "lt",
+        "ms", "ne", "nl", "no", "pa", "pl", "pt", "ro", "ru", "sa", "sk", "sr", "sv",
+        "sw", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi", "yue", "zh",
+    )
 
     private val LANG_NAMES = mapOf(
         "english" to "en", "japanese" to "ja", "korean" to "ko", "spanish" to "es", "french" to "fr",
@@ -495,6 +500,6 @@ ENGINE GUARDRAIL:
         if (s == "unknown") return ""
         LANG_NAMES[s]?.let { return it }
         val code = s.substringBefore('-').substringBefore('_')
-        return if (code.length in 2..3 && code.all { it in 'a'..'z' }) code else null
+        return code.takeIf { it in LANG_CODES }
     }
 }

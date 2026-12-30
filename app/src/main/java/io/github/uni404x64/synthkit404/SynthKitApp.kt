@@ -43,6 +43,7 @@ class SynthKitApp : Application() {
         models = ModelStore(this, settings)
         downloader = ModelDownloader(this, models)
         engine = EngineController(this, settings, models)
+        downloader.onFileReady = { engine.markModelsChanged() }
         queue = GenerationQueue(this, engine, settings)
         player = TrackPlayer(this)
         ui = UiPrefs(this)

@@ -31,18 +31,19 @@ class ByobTest {
         assertFalse(p.contains("SCHEMA_VALID_JSON_SNAPSHOT"))
         assertFalse(p.contains("<!--"))
         assertFalse(p.contains("dusty rhodes"))
-        assertTrue(p.startsWith("You are a music production translator configuring ACE-Step 1.5"))
-        assertTrue(p.endsWith("Output ONLY the ```json``` code block(s) for the user's request below:"))
-        assertTrue(p.contains("NEVER put several songs or tests inside one object"))
+        assertTrue(p.startsWith("ACE-Step 1.5 input. One json code block per track"))
+        assertTrue(p.endsWith("The last five accept null = engine picks."))
+        assertTrue(p.contains("\"bpm\": 30-300"))
         assertFalse(p.contains("ENGINE FIELDS"))
-        assertTrue(p.contains("Use `\\n` for line breaks."))
+        // Tool description only: no persona, advice or output rules.
+        for (w in listOf("You are", "NEVER", "MUST", "Output ONLY", "CRITICAL")) assertFalse(w, p.contains(w))
     }
 
     // 2. Include Settings ON: schema-valid JSON, real types, zero engine fields.
     @Test fun promptOn_hasTypedSnapshotWithoutEngineFields() {
         val p = Byob.prompt(true, iterating.copy(gen = iterating.gen.copy(bpm = "", keyScale = "")))
-        assertTrue(p.contains("CURRENT WORKSPACE STATE (reference only):"))
-        val json = p.substringAfter("build fresh:\n").substringBefore("\n\nOutput ONLY")
+        assertTrue(p.contains("\n\nCurrent track:\n"))
+        val json = p.substringAfter("Current track:\n")
         val o = Json.parseToJsonElement(json).jsonObject
         assertEquals(setOf("tags", "prompt", "lyrics", "audio_duration", "bpm", "key_scale", "time_signature", "vocal_language"), o.keys)
         assertTrue(o["tags"] is JsonArray)
@@ -219,13 +220,50 @@ class ByobTest {
     @Test fun engineAppendixRidesOnlyWhenGiven() {
         val p = Byob.prompt(true, iterating, engine = "\n\nADVANCED ENGINE OVERRIDES test")
         assertTrue(p.contains("ADVANCED ENGINE OVERRIDES test"))
-        assertTrue(p.endsWith("for the user's request below:"))
-        assertTrue(p.indexOf("CURRENT WORKSPACE STATE") < p.indexOf("ADVANCED ENGINE OVERRIDES"))
+        assertTrue(p.endsWith("ADVANCED ENGINE OVERRIDES test"))
+        assertTrue(p.indexOf("Current track:") < p.indexOf("ADVANCED ENGINE OVERRIDES"))
     }
 
     @Test fun songAndMetaKeysAreKnown() {
         for (k in listOf("prompt", "Key_Scale", "audio-duration", "lm_top_k")) assertTrue(k, Byob.normField(k) in Byob.SONG_KEYS)
         for (k in listOf("test_label", "engine", "notes")) assertTrue(k, Byob.normField(k) in Byob.META_KEYS)
         assertFalse(Byob.normField("warp_drive") in Byob.SONG_KEYS)
+    }
+
+    // Audit 2026-12-29 bugs.
+    @Test fun blankSlateDropsOldLyricsAndDuration() {
+        val r = Byob.apply(Byob.parse("{\"prompt\": \"new song\"}"), iterating, includeSettings = false)
+        assertEquals("", r.workspace.lyrics)
+        assertEquals("", r.workspace.gen.duration)
+        val keep = Byob.apply(Byob.parse("{\"prompt\": \"new song\"}"), iterating, includeSettings = true)
+        assertEquals(iterating.lyrics, keep.workspace.lyrics)
+    }
+
+    @Test fun onlyTrainedMetersKeysAndLanguagesPass() {
+        assertEquals("6", Byob.normTimeSig("6/8"))
+        assertEquals("2", Byob.normTimeSig("cut time"))
+        assertNull(Byob.normTimeSig("7/8"))
+        assertNull(Byob.normTimeSig("12/8"))
+        assertNull(Byob.normKey("C blues"))
+        assertNull(Byob.normKey("H major"))
+        assertEquals("yue", Byob.normLang("cantonese"))
+        assertEquals("it", Byob.normLang("it"))
+        assertNull(Byob.normLang("xx"))
+        val r = Byob.apply(Byob.parse("{\"time_signature\": \"7/8\", \"key_scale\": \"C blues\", \"vocal_language\": \"qq\"}"), iterating, true)
+        assertEquals(setOf("time_signature", "key_scale", "vocal_language"), r.rejected.map { it.first }.toSet())
+        assertEquals(iterating.gen.timeSignature, r.workspace.gen.timeSignature)
+    }
+
+    @Test fun arrayPasteTakesTheFirstTrack() {
+        assertEquals("a", Byob.parse("[{\"prompt\": \"a\"}, {\"prompt\": \"b\"}]")["prompt"]!!.jsonPrimitive.content)
+        assertEquals("a", Byob.parse("here:\n```json\n[ {\"prompt\": \"a\"},\n{\"prompt\": \"b\"} ]\n```")["prompt"]!!.jsonPrimitive.content)
+        assertEquals(listOf("{\"prompt\": \"a\"}", "{\"prompt\": \"b\"}"),
+            Batch.splitBlocks("```json\n[{\"prompt\": \"a\"}, {\"prompt\": \"b\"}]\n```"))
+    }
+
+    @Test fun emptyCaptionIsInstrumentalOnlyWithoutVocals() {
+        assertEquals("instrumental", Workspace(prompt = "", lyrics = "").toRequest().caption)
+        assertEquals("instrumental", Workspace(prompt = "", lyrics = "[Instrumental]").toRequest().caption)
+        assertEquals("", Workspace(prompt = "", lyrics = "[Verse]\nla la").toRequest().caption)
     }
 }

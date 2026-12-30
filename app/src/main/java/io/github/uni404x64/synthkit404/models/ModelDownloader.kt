@@ -46,6 +46,9 @@ data class DownloaderState(
  * Pause keeps the .part file; Resume picks up where it stopped.
  */
 class ModelDownloader(private val context: Context, private val store: ModelStore) {
+    /** Called on the IO thread when a file finished and landed in the model folder. */
+    @Volatile var onFileReady: ((String) -> Unit)? = null
+
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashLog.coroutineHandler)
     private val _state = MutableStateFlow(DownloaderState())
@@ -177,6 +180,7 @@ class ModelDownloader(private val context: Context, private val store: ModelStor
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) error("could not rename the finished file")
             setFile(f.name, DownloadState.Done)
+            runCatching { onFileReady?.invoke(f.name) }
         } catch (c: kotlinx.coroutines.CancellationException) {
             setFile(f.name, DownloadState.Paused(part.length(), f.size))
             throw c

@@ -76,7 +76,13 @@ object Batch {
     /** Fenced blocks first; else balanced top-level objects, minding strings. */
     fun splitBlocks(raw: String): List<String> {
         val fenced = FENCED.findAll(raw).map { it.groupValues[1].trim() }.filter { '{' in it }.toList()
-        if (fenced.isNotEmpty()) return fenced
+        // A fence may hold one object or an array of them: each object is a track.
+        if (fenced.isNotEmpty()) return fenced.flatMap { f -> objects(f).ifEmpty { listOf(f) } }
+        return objects(raw)
+    }
+
+    /** Balanced top-level {...} objects, minding strings. */
+    private fun objects(raw: String): List<String> {
         val out = mutableListOf<String>()
         var depth = 0; var start = -1; var inStr = false; var esc = false
         raw.forEachIndexed { i, c ->
