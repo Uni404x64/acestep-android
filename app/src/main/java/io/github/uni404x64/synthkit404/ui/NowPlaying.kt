@@ -82,8 +82,8 @@ object Results {
 
 /**
  * Slim bar above the tabs: whatever is loaded in the player, on every tab.
- * Tap the title or the chevron, or swipe up, for the full player sheet.
- * ✕ stops playback and hides it.
+ * Play, title, Save, Open. Tap the title or the chevron, or swipe up, for
+ * the full player sheet, which has Share and Stop.
  */
 @Composable
 fun NowPlayingBar() {
@@ -125,18 +125,11 @@ fun NowPlayingBar() {
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${mmss(player.positionMs)} / ${mmss(dur)}", color = p.text2, fontSize = 11.sp, fontFamily = Mono)
             }
-            IconButton(onClick = { sheet = true }) {
+            IconButton(onClick = { saveTo(track) }, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.SaveAlt, contentDescription = "Save song", tint = p.text2)
+            }
+            IconButton(onClick = { sheet = true }, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.ExpandLess, contentDescription = "Open player", tint = p.text2)
-            }
-            val context = LocalContext.current
-            IconButton(onClick = { saveTo(track) }) {
-                Icon(Icons.Rounded.SaveAlt, contentDescription = "Save to", tint = p.text2)
-            }
-            IconButton(onClick = { shareTrack(context, track) }) {
-                Icon(Icons.Rounded.Share, contentDescription = "Share", tint = p.text2)
-            }
-            IconButton(onClick = { app.player.stop() }) {
-                Icon(Icons.Rounded.Close, contentDescription = "Stop", tint = p.text3)
             }
         }
         Box(Modifier.fillMaxWidth().height(2.dp).background(p.border)) {
@@ -207,6 +200,8 @@ private fun PlayerSheet(track: Track, onDismiss: () -> Unit) {
                 GhostButton("Share", onClick = { shareTrack(context, track) }, modifier = Modifier.weight(1f))
                 GhostButton("Library", onClick = { Nav.tab = Tab.LIBRARY; onDismiss() }, modifier = Modifier.weight(1f))
             }
+            GhostButton("■  Stop and close the player", onClick = { app.player.stop(); onDismiss() },
+                color = p.text2, modifier = Modifier.fillMaxWidth())
             GenerationLogSection(track.dir)
         }
     }

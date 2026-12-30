@@ -184,7 +184,7 @@ fun Shell() {
             // magnifier stuck on screen: drop focus and selection first.
             focus.clearFocus(force = true)
             Results.announce(job.id)
-            LibraryNav.tab = 0   // Library opens on this session's renders, newest first
+            LibraryNav.tab = LibraryNav.SESSION   // Library opens on this session's renders, newest first
             if (ui.autoPlay) {
                 app.player.play(st.track)
                 app.ui.update { it.copy(listenedTracks = it.listenedTracks + st.track.dir.name) }

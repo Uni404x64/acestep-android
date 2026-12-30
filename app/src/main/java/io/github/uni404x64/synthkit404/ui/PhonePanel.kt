@@ -174,7 +174,20 @@ private fun SetupTab(onGo: (Int) -> Unit) {
             )
         }
         item {
-            DimText("Generation values (steps, guidance, LM settings) live under ⚙ in the bottom-left corner.")
+            val ui by app.ui.state.collectAsStateWithLifecycle()
+            GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Play songs when they finish", color = p.text, fontWeight = FontWeight.SemiBold)
+                        Text(if (ui.autoPlay) "On: a finished song starts playing" else "Off: they wait in the player",
+                            color = p.text2, fontSize = 13.sp)
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = ui.autoPlay,
+                        onCheckedChange = { v -> app.ui.update { it.copy(autoPlay = v) } },
+                    )
+                }
+            }
         }
         item {
             GhostButton("📜 Licenses & Third-Party Notices", onClick = { showNotices = true }, modifier = Modifier.fillMaxWidth())
