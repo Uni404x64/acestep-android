@@ -40,6 +40,7 @@ fun OutputPanel() {
     val context = LocalContext.current
     val ui by app.ui.state.collectAsStateWithLifecycle()
     val jobs by app.queue.jobs.collectAsStateWithLifecycle()
+    val saveTo = rememberSaveTo()
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -73,7 +74,10 @@ fun OutputPanel() {
                             if (meta.isNotBlank()) Text(meta, color = p.accent, fontFamily = Mono, fontSize = 13.sp)
                             PlayerRow(st.track)
                             DimText("Done in ${st.tookMs / 1000}s on ${job.backend.label} · seed ${job.request.seed.takeIf { it >= 0 } ?: "random"}", mono = true)
-                            GhostButton("Save / Share", onClick = { shareTrack(context, st.track) }, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GhostButton("💾 Save to…", onClick = { saveTo(st.track) }, modifier = Modifier.weight(1f))
+                                GhostButton("Share", onClick = { shareTrack(context, st.track) }, modifier = Modifier.weight(1f))
+                            }
                         }
                         is GenState.Failed -> {
                             var showLog by remember { mutableStateOf(false) }

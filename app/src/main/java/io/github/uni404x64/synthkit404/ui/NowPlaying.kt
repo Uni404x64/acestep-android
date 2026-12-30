@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,6 +91,7 @@ fun NowPlayingBar() {
     val p = LocalPalette.current
     val player by app.player.ui.collectAsStateWithLifecycle()
     var sheet by rememberSaveable { mutableStateOf(false) }
+    val saveTo = rememberSaveTo()
     val track = player.track ?: run { sheet = false; return }
     val dur = player.durationMs.takeIf { it > 0 } ?: (track.seconds * 1000).toLong()
     val frac = if (dur > 0) (player.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
@@ -127,6 +129,9 @@ fun NowPlayingBar() {
                 Icon(Icons.Rounded.ExpandLess, contentDescription = "Open player", tint = p.text2)
             }
             val context = LocalContext.current
+            IconButton(onClick = { saveTo(track) }) {
+                Icon(Icons.Rounded.SaveAlt, contentDescription = "Save to", tint = p.text2)
+            }
             IconButton(onClick = { shareTrack(context, track) }) {
                 Icon(Icons.Rounded.Share, contentDescription = "Share", tint = p.text2)
             }
@@ -150,6 +155,7 @@ private fun PlayerSheet(track: Track, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val player by app.player.ui.collectAsStateWithLifecycle()
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val saveTo = rememberSaveTo()
     val peaks by produceState<FloatArray?>(null, track.audio) { value = Peaks.load(track.audio, Peaks.HI_RES) }
     val dur = player.durationMs.takeIf { it > 0 } ?: (track.seconds * 1000).toLong()
     val frac = if (dur > 0) (player.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
@@ -197,7 +203,8 @@ private fun PlayerSheet(track: Track, onDismiss: () -> Unit) {
                 DimText("Done in ${track.tookMs / 1000}s" + (if (where.isNotBlank()) " on $where" else ""), mono = true)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GhostButton("Share / Save", onClick = { shareTrack(context, track) }, modifier = Modifier.weight(1f))
+                GhostButton("💾 Save to…", onClick = { saveTo(track) }, modifier = Modifier.weight(1f))
+                GhostButton("Share", onClick = { shareTrack(context, track) }, modifier = Modifier.weight(1f))
                 GhostButton("Library", onClick = { Nav.tab = Tab.LIBRARY; onDismiss() }, modifier = Modifier.weight(1f))
             }
             GenerationLogSection(track.dir)

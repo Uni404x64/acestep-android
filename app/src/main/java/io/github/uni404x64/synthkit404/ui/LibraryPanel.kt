@@ -88,6 +88,7 @@ fun LibraryPanel(onReapplied: () -> Unit) {
     var undo by remember { mutableStateOf<LibraryItem?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val saveTo = rememberSaveTo()
     LaunchedEffect(doneCount) { app.library.refresh() }
     // Undo window: after it closes (or on the next delete), the trash is emptied for good.
     LaunchedEffect(undo) {
@@ -194,9 +195,10 @@ fun LibraryPanel(onReapplied: () -> Unit) {
                         }, modifier = Modifier.fillMaxWidth())
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GhostButton("💾 Save to…", onClick = { saveTo(item.track) }, modifier = Modifier.weight(1f))
                         GhostButton("Share audio", onClick = { shareTrack(context, item.track) }, modifier = Modifier.weight(1f))
-                        GhostButton("Share recipe", onClick = { shareRecipe(context, item) }, modifier = Modifier.weight(1f))
                     }
+                    GhostButton("Share recipe", onClick = { shareRecipe(context, item) }, modifier = Modifier.fillMaxWidth())
                     GhostButton("🗑 Delete", onClick = { delete(item) }, color = p.red, modifier = Modifier.fillMaxWidth())
                 }
             }
