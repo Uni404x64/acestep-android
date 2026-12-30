@@ -164,12 +164,8 @@ private fun SettingsHome(onGo: (Int) -> Unit) {
     val notifications = remember(tick) { notificationsAllowed(context) }
     val sharedOk = remember(s.sharedModelDir, tick) { s.sharedModelDir == null || app.models.hasAllFilesAccess() }
     val dit = ModelCatalog.ditInUse(s.ditModel, s.packId)
-    val catalog by app.models.catalog.collectAsStateWithLifecycle()
 
     val problems = buildList {
-        catalog.error?.let { err ->
-            add(Problem("catalog.json has an error", "The built-in catalog is in use until it's fixed. $err", "Open") { onGo(PhoneNav.MODELS) })
-        }
         if (missing.isNotEmpty()) add(Problem("Models needed",
             "Missing: ${missing.joinToString { it.label }}. The Mobile Fast Pack is about 3.5 GB.", "Get models") { onGo(PhoneNav.MODELS) })
         if (flashMissing.isNotEmpty()) add(Problem("Flash needs its models",

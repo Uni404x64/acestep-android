@@ -143,25 +143,17 @@ fun ModelsScreen(padding: PaddingValues) {
     }
 
     LaunchedEffect(pickedPath) { pickedPath?.let { chooseShared(it); pickedPath = null } }
-    // catalog.json lives in the model folder: read it again whenever the folder changes.
+    // sources.json lives in the model folder: read it again whenever the folder changes.
     LaunchedEffect(settings.sharedModelDir, refresh) {
-        withContext(Dispatchers.IO) { runCatching { app.models.reloadCatalog() } }
+        withContext(Dispatchers.IO) { runCatching { app.models.reloadSources() } }
     }
-    val catLoaded by app.models.catalog.collectAsStateWithLifecycle()
-    val custom = catLoaded.catalog
 
     val pack = ModelCatalog.pack(settings.packId)
     val local = remember(refresh, dl, settings.sharedModelDir) { app.models.localModels() }
     val localNames = local.map { it.name }.toSet()
     val usable = remember(refresh, settings.sharedModelDir) { app.models.dirUsable() }
     val free = remember(refresh, dl, settings.sharedModelDir) { app.models.freeBytes() }
-    // Built-in pack files, with any catalog.json override or hide applied.
-    val packFiles = remote?.let { live ->
-        pack.files.mapNotNull { n ->
-            val lf = live.firstOrNull { it.name == n }
-            if (custom == null) lf else custom.resolve(n, lf)
-        }
-    }.orEmpty()
+    val packFiles = remote?.filter { it.name in pack.files }.orEmpty()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(padding),
@@ -292,9 +284,10 @@ fun ModelsScreen(padding: PaddingValues) {
             }
         }
 
+        item { AddedModelsPanel() }
+
         item {
-            CatalogPanel(remote, local.associate { it.name to it.size }, dl, device, showBf16, onBf16 = { showBf16 = it }, usable = usable,
-                loaded = catLoaded)
+            CatalogPanel(remote, local.associate { it.name to it.size }, dl, device, showBf16, onBf16 = { showBf16 = it }, usable = usable)
         }
 
         item {
@@ -407,24 +400,18 @@ internal suspend fun deleteModel(context: android.content.Context, name: String,
 private fun CatalogPanel(
     remote: List<RemoteFile>?, localSizes: Map<String, Long>, dl: io.github.uni404x64.synthkit404.models.DownloaderState,
     device: DeviceInfo?, showBf16: Boolean, onBf16: (Boolean) -> Unit, usable: Boolean,
-    loaded: io.github.uni404x64.synthkit404.models.CustomCatalog.Loaded,
 ) {
-    val custom = loaded.catalog
     val app = SynthKitApp.instance
     val localNames = localSizes.keys
     val settings by app.settings.state.collectAsStateWithLifecycle()
     val ram = device?.ramGb ?: 0
-    val recommended = remember(ram, custom) {
-        (if (ram > 0) ModelVariants.recommended(ram) else emptySet()) +
-            custom?.entries.orEmpty().filter { it.recommended && !it.disabled }.map { "${it.id}.gguf" }
-    }
+    val recommended = remember(ram) { if (ram > 0) ModelVariants.recommended(ram) else emptySet() }
     Panel("Model catalog") {
         Text(
             "Every model in Serveurperso/ACE-Step-1.5-GGUF (MIT). ★ = recommended for this phone. " +
                 "The engine loads one model at a time, so the size that matters is the biggest single file.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        CustomCatalogBar(loaded)
         if (remote == null) {
             Text("Offline: showing the built-in list; downloads need a connection.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -436,13 +423,10 @@ private fun CatalogPanel(
         ModelVariants.Group.entries.forEach { group ->
             var more by rememberSaveable(group) { mutableStateOf(false) }
             val all = ModelVariants.VARIANTS.filter { it.group == group }
+            val shown = all.filter { !it.more || more }
             fun files(v: ModelVariants.Variant) = ModelVariants.quants(v, remote)
                 .filter { showBf16 || !ModelVariants.isFullPrecision(it) || v.base == "vae" }
                 .map { ModelVariants.fileName(v.base, it) }
-                .filter { custom?.isDisabled(it) != true }
-            // A variant whose every file catalog.json hides drops out; a group with none left is skipped.
-            val shown = all.filter { (!it.more || more) && (custom == null || files(it).isNotEmpty()) }
-            if (shown.isEmpty()) return@forEach
             val start = shown.firstOrNull { v -> files(v).any { it in recommended || it in localNames } } ?: shown.first()
             var picked by rememberSaveable(group) { mutableStateOf(start.base) }
             val v = shown.firstOrNull { it.base == picked } ?: shown.first()
@@ -460,20 +444,15 @@ private fun CatalogPanel(
             }
             val names = files(v)
             if (names.isEmpty()) Text("No files for this variant in the repo.", style = MaterialTheme.typography.bodySmall)
-            names.forEach { builtinName ->
-                val live = remote?.firstOrNull { it.name == builtinName }
-                // catalog.json can point a built-in entry at another url or file name.
-                val rf = if (custom == null) live else custom.resolve(builtinName, live)?.takeIf { live != null || custom.overrideFor(builtinName) != null }
-                val name = rf?.name ?: builtinName
-                val quant = ModelVariants.split(builtinName)?.second ?: builtinName
+            names.forEach { name ->
+                val rf = remote?.firstOrNull { it.name == name }
+                val quant = ModelVariants.split(name)?.second ?: name
                 val present = name in localNames
                 val st = dl.files[name]
-                val label = custom?.overrideFor(builtinName)?.takeIf { "license_label" in it.given }?.licenseLabel
                 Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        val rec = builtinName in recommended
-                        Text(quant + (if (rec) "  ★ Recommended" else "") + (label?.let { "  · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium,
-                            color = if (rec) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                        Text(quant + (if (name in recommended) "  ★ Recommended" else ""), style = MaterialTheme.typography.bodyMedium,
+                            color = if (name in recommended) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                         val size = rf?.size ?: 0L
                         val status = when {
                             present -> "Ready · " + formatBytes(localSizes[name] ?: size)
@@ -511,7 +490,6 @@ private fun CatalogPanel(
                 }
             }
         }
-        custom?.let { CustomEntriesSection(it, remote, localSizes, dl, usable) }
     }
 }
 

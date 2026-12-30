@@ -250,6 +250,7 @@ fun Shell() {
             overlay?.let { o -> OverlayHost(o, onClose = { overlay = null }) { OverlayContent(o) { overlay = it } } }
 
             ByobBannerHost()
+            AddModelSwitchPrompt()
 
             CrashReportDialog()
             if (!ui.firstRunDone) FirstRunDialog()

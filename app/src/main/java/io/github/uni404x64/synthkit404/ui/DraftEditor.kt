@@ -2,6 +2,8 @@ package io.github.uni404x64.synthkit404.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,7 +74,7 @@ fun DraftEditor(job: GenJob, onClose: () -> Unit) {
         .onFailure { error = "That JSON doesn't parse: ${it.message?.take(120)}" }.getOrNull()
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        GlassCard(Modifier.fillMaxSize().padding(10.dp)) {
+        GlassCard(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(10.dp)) {
             Text("📝 Stage 1 draft", color = p.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             DimText("The LM's plan for this track. Edit anything, then Synthesize runs only the DiT + VAE.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

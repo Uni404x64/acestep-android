@@ -46,35 +46,37 @@ class ModelStore(private val context: Context, private val settings: AppSettings
         }
     }.sorted()
 
-    private val _catalog = kotlinx.coroutines.flow.MutableStateFlow(CustomCatalog.Loaded.NONE)
+    private val _sources = kotlinx.coroutines.flow.MutableStateFlow<List<AddModel.Source>>(emptyList())
 
-    /** catalog.json from the model folder, merged over the built-in catalog. Errors fall back to built-in. */
-    val catalog: kotlinx.coroutines.flow.StateFlow<CustomCatalog.Loaded> = _catalog
+    /** Models added with + Add model, from sources.json in the model folder (app-managed). */
+    val sources: kotlinx.coroutines.flow.StateFlow<List<AddModel.Source>> = _sources
 
-    fun catalogFile(): File = File(dir(), CustomCatalog.FILE_NAME)
+    private fun sourcesFile(): File = File(dir(), AddModel.SOURCES_FILE)
 
-    /** Re-read catalog.json (start, folder switch, save, import, reset). */
-    fun reloadCatalog(): CustomCatalog.Loaded {
-        val text = runCatching { catalogFile().takeIf { it.isFile }?.readText() }.getOrNull()
-        return CustomCatalog.load(text).also { _catalog.value = it }
+    /** Re-read sources.json (start and folder switch). A broken file counts as empty. */
+    fun reloadSources() {
+        _sources.value = AddModel.sourcesFromJson(runCatching { sourcesFile().takeIf { it.isFile }?.readText() }.getOrNull())
     }
 
-    /** Write catalog.json and reload. Throws when the folder can't be written. */
-    fun saveCatalog(text: String): CustomCatalog.Loaded {
+    @Synchronized
+    private fun writeSources(list: List<AddModel.Source>) {
         dir().mkdirs()
-        val f = catalogFile()
+        val f = sourcesFile()
         val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
-        return reloadCatalog()
+        tmp.writeText(AddModel.sourcesToJson(list))
+        if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
+        _sources.value = list
     }
 
-    fun resetCatalog(): CustomCatalog.Loaded {
-        catalogFile().delete()
-        return reloadCatalog()
-    }
+    /** Add or replace (same id) a source. */
+    fun addSource(s: AddModel.Source) = writeSources(_sources.value.filterNot { it.id == s.id } + s)
 
-    init { runCatching { reloadCatalog() } }
+    fun removeSource(id: String) = writeSources(_sources.value.filterNot { it.id == id })
+
+    /** Slots of the GGUFs already here, read from each file (so a renamed part still counts). */
+    fun localSlots(): Set<AddModel.Slot> = localModels().mapNotNull { AddModel.slotOf(GgufInfo.architecture(it.file)) }.toSet()
+
+    init { runCatching { reloadSources() } }
 
     /** The folder in use right now. */
     fun dir(): File = settings.value.sharedModelDir?.let { File(it) } ?: appDir

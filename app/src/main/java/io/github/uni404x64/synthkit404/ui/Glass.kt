@@ -8,6 +8,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -244,7 +246,7 @@ fun PanelDialog(title: String, onClose: () -> Unit, content: @Composable ColumnS
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 40.dp)
+            Modifier.fillMaxWidth().systemBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 24.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.96f)))
                 .border(1.dp, p.border, RoundedCornerShape(18.dp)),
