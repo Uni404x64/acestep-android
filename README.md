@@ -24,7 +24,7 @@ Describe a song, add lyrics if you want, and your phone generates it. SynthKit 4
 
 For automatic updates, add `https://github.com/Uni404x64/acestep-android` to [Obtainium](https://github.com/ImranR98/Obtainium).
 
-Songs and models live inside the app, so uninstalling removes them. Use **Save to…** for anything you want to keep.
+By default, songs and models live in the app's own storage, so uninstalling removes them. Use **Save to…** for songs you want to keep, and pick a shared folder in **Settings → Models** (like `Download/SynthKit404/models`) to keep models across reinstalls.
 
 On a PC? The [ACE-Step Installer](https://github.com/Uni404x64/ACE-Step-Installer) sets up ACE-Step 1.5 on Windows and Linux. For offline dictation and voices on Android, see [SpeechKit 404](https://github.com/Uni404x64/parakeet-kokoro-android).
 
@@ -94,7 +94,8 @@ The engines find each file's role from the GGUF itself, so a renamed file still 
 ## Building
 
 CI does everything (`.github/workflows/build.yml`): `build-native` builds
-ace-server and the backends, `build-apk` signs the APK and, on every push to
+ace-server, am-server (the optional Flash engine) and the ggml backends,
+`build-hexagon` builds the NPU backend, `build-apk` signs the APK and, on every push to
 `main`, publishes release `v0.1.<run>` with the APK and its `.sha256`.
 
 Release signing uses four Actions secrets: `ANDROID_KEYSTORE_BASE64`,
@@ -125,7 +126,7 @@ gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
   from the Hexagon SDK itself is in this repository.
   Full list, licenses and required notices:
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) (also inside the app:
-  📱 Phone Settings → Setup → Licenses & Third-Party Notices).
+  Settings → Licenses).
 - **One APK per build:** `v0.1.N` carries every backend: CPU, OpenCL, Vulkan
   and the Hexagon NPU. The app's own code is MIT; the APK as a whole also
   bundles the Qualcomm Hexagon runtime libraries above. Hexagon is offered only
