@@ -26,6 +26,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -64,19 +76,29 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
+// Order on screen: New song first, then the three modes that start from a song.
 private val MODES = listOf(
-    "text2music" to "Text → Music",
-    "repaint" to "Repaint",
+    "text2music" to "New song",
     "cover" to "Cover",
+    "repaint" to "Repaint",
     "extend" to "Extend",
 )
-private val STRUCTURE = listOf("[Verse]", "[Chorus]", "[Bridge]", "[Outro]", "[Instrumental]")
+private val STRUCTURE = listOf("Verse", "Chorus", "Bridge", "Outro")
+private const val INSTRUMENTAL = "[Instrumental]"
 
+/**
+ * Create: the song itself scrolls (mode, source song, description, lyrics,
+ * a summary of Tune), and the actions sit pinned under it: whatever needs
+ * attention (models, a Stage 1 draft, the song that's rendering), then
+ * BYOB, Generate and the arrow for the other ways to generate. While a song
+ * renders, Generate queues the next one.
+ */
 @Composable
 fun WorkspaceCard(
     generating: Boolean,
     doneCount: Int,
     flash: String?,
+    keyboardOpen: Boolean,
     openOverlay: (Overlay) -> Unit,
 ) {
     val app = SynthKitApp.instance
@@ -86,10 +108,14 @@ fun WorkspaceCard(
     val ws by app.workspace.state.collectAsStateWithLifecycle()
     val jobs by app.queue.jobs.collectAsStateWithLifecycle()
     val running = jobs.lastOrNull { it.state is GenState.Running }
+    val waiting = jobs.count { it.state is GenState.Queued }
     var formatting by remember { mutableStateOf(false) }
     var understanding by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var editingDraft by remember { mutableStateOf<Long?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    // Lyrics set aside by No vocals, so switching it off brings them back.
+    var lyricsBeforeNoVocals by rememberSaveable { mutableStateOf("") }
     val draftJob = jobs.lastOrNull { it.state is GenState.Draft }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -123,9 +149,9 @@ fun WorkspaceCard(
             try {
                 val r = app.queue.understand(java.io.File(path))
                 app.workspace.update { applyFormat(it, r) }
-                toast("🔍 Caption, lyrics and metadata filled in from the source")
+                toast("🔍 Style, lyrics and details filled in from the song")
             } catch (t: Throwable) {
-                toast("Understand failed: ${t.message ?: t.javaClass.simpleName}")
+                toast("Couldn't read the song: ${t.message ?: t.javaClass.simpleName}")
             } finally {
                 understanding = false
             }
@@ -137,12 +163,13 @@ fun WorkspaceCard(
             // Flash is text + lyrics -> music only: no source modes, LoRA, two-stage draft.
             val miss = flashMissing()
             if (miss.isNotEmpty()) {
-                toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Phone → Engine.")
+                toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Settings → Engine.")
                 PhoneNav.startTab = PhoneNav.ENGINE
                 Nav.tab = Tab.PHONE
                 return
             }
             app.queue.submit(ws.copy(mode = "text2music", adapter = "", pauseAfterDraft = false).toRequest())
+            if (generating) toast("Added to the queue")
             return
         }
         ws.sourceProblem()?.let { toast(it); return }
@@ -154,6 +181,7 @@ fun WorkspaceCard(
             return
         }
         app.queue.submit(ws.toRequest())
+        if (generating) toast("Added to the queue")
     }
 
     fun format() {
@@ -180,250 +208,402 @@ fun WorkspaceCard(
     val missingModels = remember(dlState, settingsState.sharedModelDir, settingsState.packId, doneCount, flashOn) {
         if (flashOn) emptySet() else app.models.missingRoles()
     }
+    // Draft first only means something when the planner runs on a new song.
+    val draftPossible = !flashOn && ws.mode == "text2music" && !settingsState.skipLm
+    val draftFirst = draftPossible && ws.pauseAfterDraft
+    val noVocals = ws.lyrics.trim().equals(INSTRUMENTAL, ignoreCase = true)
 
-    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 1. Mode switch: four equal parts. Flash only makes new songs.
+            if (!flashOn) {
+                ModeSwitch(ws.mode) { id -> app.workspace.update { it.copy(mode = id) } }
+            } else {
+                FlashAttribution()
+            }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        if (missingModels.isNotEmpty()) {
-            GlassCard(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                Text("Models needed", color = p.yellow, fontWeight = FontWeight.SemiBold)
-                DimText("Missing: ${missingModels.joinToString { it.label }}. The Mobile Fast Pack is about 3.5 GB.")
-                GhostButton("📦 Get models", onClick = {
-                    PhoneNav.startTab = PhoneNav.MODELS
-                    Nav.tab = Tab.PHONE
-                }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            }
-        }
-        GlassCard(Modifier.fillMaxWidth()) {
-            // 1. Mode pills
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MODES.filter { !flashOn || it.first == "text2music" }.forEach { (id, label) ->
-                    Pill(label, ws.mode == id || (flashOn && id == "text2music"), { app.workspace.update { it.copy(mode = id) } })
-                }
-            }
-            if (flashOn) FlashAttribution()
-
-            // 2. Tags trigger bar + active strip
-            Row(
-                Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(p.surface.copy(alpha = 0.7f))
-                    .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                    .clickable { openOverlay(Overlay.TAGS) }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("🏷  Tags", color = p.text, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (ws.activeTags.isNotEmpty()) {
-                    Text("(${ws.activeTags.size})", color = p.accent, fontFamily = Mono)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "Clear", color = p.red, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { app.workspace.update { it.copy(activeTags = emptyList()) } }
-                            .padding(vertical = 12.dp, horizontal = 6.dp),
-                    )
-                }
-            }
-            if (ws.activeTags.isNotEmpty()) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ws.activeTags.forEach { tag ->
-                        Pill("$tag  ×", true, { app.workspace.update { it.copy(activeTags = it.activeTags - tag) } })
+            // 2. Cover / Repaint / Extend: the source song, that mode's control, Understand.
+            if (!flashOn && ws.mode != "text2music") {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    val hint = when (ws.mode) {
+                        "repaint" -> "The song you want to edit"
+                        "cover" -> "The song to reinterpret in a new style"
+                        else -> "We'll continue where it left off"
                     }
-                }
-            }
-
-            // Source audio for Cover / Repaint / Extend (DiT only, no LM pass).
-            if (ws.mode != "text2music") {
-                val hint = when (ws.mode) {
-                    "repaint" -> "The track you want to edit"
-                    "cover" -> "The song to reinterpret in a new style"
-                    else -> "We'll continue where it left off"
-                }
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, p.borderActive, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !importing) { picker.launch(arrayOf("audio/*")) }
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    val label = when {
-                        importing -> "Loading..."
-                        ws.sourcePath == null -> "🎵  Tap to pick an audio file"
-                        else -> "✓  ${ws.sourceName}" + (if (ws.sourceSec > 0f) "  (${mmss((ws.sourceSec * 1000).toLong())})" else "")
+                    Row(
+                        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, p.borderActive, RoundedCornerShape(12.dp))
+                            .clickable(enabled = !importing) { picker.launch(arrayOf("audio/*")) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            val label = when {
+                                importing -> "Loading..."
+                                ws.sourcePath == null -> "🎵  Pick a song"
+                                else -> ws.sourceName
+                            }
+                            Text(label, color = p.text, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            DimText(
+                                if (ws.sourcePath == null) hint
+                                else (if (ws.sourceSec > 0f) mmss((ws.sourceSec * 1000).toLong()) + " · " else "") + hint,
+                            )
+                        }
+                        if (ws.sourcePath != null) Text("Change", color = p.accent, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(label, color = p.text, fontWeight = FontWeight.SemiBold)
-                    DimText(if (ws.sourcePath == null) hint else "$hint · tap to pick another")
-                }
-                when (ws.mode) {
-                    "cover" -> {
-                        DimText("Follow the source: ${"%.2f".format(ws.coverStrength)} (higher = closer to the original)")
-                        Slider(
-                            value = ws.coverStrength,
-                            onValueChange = { v -> app.workspace.update { it.copy(coverStrength = (v * 20).roundToInt() / 20f) } },
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                    when (ws.mode) {
+                        "cover" -> {
+                            Row {
+                                Text("Wild new take", color = p.text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text("%.2f".format(ws.coverStrength), color = p.accent, fontFamily = Mono, fontSize = 12.sp)
+                                Text("Close to the original", color = p.text2, fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+                            }
+                            Slider(
+                                value = ws.coverStrength,
+                                onValueChange = { v -> app.workspace.update { it.copy(coverStrength = (v * 20).roundToInt() / 20f) } },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
+                            )
+                        }
+                        "repaint" -> GridRow {
+                            GridField("Redo from (s)", ws.repaintStart, { v -> app.workspace.update { it.copy(repaintStart = v) } },
+                                Modifier.weight(1f), numeric = true, placeholder = "0")
+                            GridField("Redo until (s)", ws.repaintEnd, { v -> app.workspace.update { it.copy(repaintEnd = v) } },
+                                Modifier.weight(1f), numeric = true, placeholder = "end")
+                        }
+                        "extend" -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                listOf("15", "30", "60").forEach { sec ->
+                                    Pill("+$sec s", ws.extendSec.trim() == sec, { app.workspace.update { it.copy(extendSec = sec) } })
+                                }
+                            }
+                            GridField("Add seconds", ws.extendSec, { v -> app.workspace.update { it.copy(extendSec = v) } },
+                                Modifier.fillMaxWidth(), numeric = true, placeholder = "30")
+                        }
+                    }
+                    if (ws.sourcePath != null) {
+                        GhostButton(
+                            if (understanding) "Listening..." else "Fill in style and lyrics from this song",
+                            onClick = { understand() },
+                            enabled = !understanding && !generating,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    "repaint" -> GridRow {
-                        GridField("Start (s)", ws.repaintStart, { v -> app.workspace.update { it.copy(repaintStart = v) } },
-                            Modifier.weight(1f), numeric = true, placeholder = "0")
-                        GridField("End (s)", ws.repaintEnd, { v -> app.workspace.update { it.copy(repaintEnd = v) } },
-                            Modifier.weight(1f), numeric = true, placeholder = "end")
-                    }
-                    "extend" -> GridRow {
-                        GridField("Add seconds", ws.extendSec, { v -> app.workspace.update { it.copy(extendSec = v) } },
-                            Modifier.weight(1f), numeric = true, placeholder = "30")
-                    }
-                }
-                if (ws.sourcePath != null) {
-                    GhostButton(
-                        if (understanding) "Listening..." else "🔍 Understand: fill caption + lyrics from it",
-                        onClick = { understand() },
-                        enabled = !understanding && !generating,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
 
-            // 3. Prompt + lyrics
-            OutlinedTextField(
-                value = ws.prompt,
-                onValueChange = { v -> app.workspace.update { it.copy(prompt = v) } },
-                placeholder = { Text("Music description — style, vibe, feel... Active tags prepend automatically.") },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 3,
-                colors = glassFieldColors(),
-                shape = RoundedCornerShape(12.dp),
-                textStyle = TextStyle(fontSize = 15.sp),
-            )
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                STRUCTURE.forEach { s ->
-                    Pill(s, false, {
-                        app.workspace.update {
-                            val l = it.lyrics
-                            it.copy(lyrics = if (l.isEmpty() || l.endsWith("\n")) "$l$s\n" else "$l\n$s\n")
+            // 3. Description, with Format beside the label and the tags under the box.
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FieldLabel("What should it sound like?") {
+                    if (!flashOn) SmallAction(
+                        if (formatting) "Formatting..." else "Format",
+                        enabled = !formatting && !generating,
+                        onClick = { format() },
+                    )
+                }
+                OutlinedTextField(
+                    value = ws.prompt,
+                    onValueChange = { v -> app.workspace.update { it.copy(prompt = v) } },
+                    placeholder = { Text("Style, vibe, instruments. Your tags go in front automatically.") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    colors = glassFieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                    textStyle = TextStyle(fontSize = 15.sp),
+                )
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Pill("+ Tags", false, { openOverlay(Overlay.TAGS) }, modifier = Modifier.defaultMinSize(minHeight = 44.dp))
+                    ws.activeTags.forEach { tag ->
+                        Pill("$tag  ×", true, { app.workspace.update { it.copy(activeTags = it.activeTags - tag) } },
+                            modifier = Modifier.defaultMinSize(minHeight = 44.dp))
+                    }
+                }
+            }
+
+            // 4. Lyrics, with No vocals beside the label and the section buttons under the box.
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FieldLabel("Lyrics") {
+                    Pill("No vocals", noVocals, {
+                        if (noVocals) {
+                            val back = lyricsBeforeNoVocals
+                            app.workspace.update { it.copy(lyrics = back) }
+                            lyricsBeforeNoVocals = ""
+                        } else {
+                            lyricsBeforeNoVocals = ws.lyrics
+                            app.workspace.update { it.copy(lyrics = INSTRUMENTAL) }
                         }
-                    })
+                    }, modifier = Modifier.defaultMinSize(minHeight = 44.dp))
                 }
-            }
-            OutlinedTextField(
-                value = ws.lyrics,
-                onValueChange = { v -> app.workspace.update { it.copy(lyrics = v) } },
-                placeholder = {
-                    Text(
-                        if (ws.mode == "text2music") "Lyrics. Leave empty and the LM writes them, or use [Instrumental]."
-                        else "Lyrics for the new take, used as written (no LM pass in this mode).",
-                    )
-                },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 4,
-                colors = glassFieldColors(),
-                shape = RoundedCornerShape(12.dp),
-                textStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp),
-            )
-
-            // LoRA adapter (from the adapters folder), applies to every mode.
-            val adapters = remember(ws.mode, doneCount) { app.models.adapters() }
-            if (!flashOn && (adapters.isNotEmpty() || ws.adapter.isNotBlank())) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    DimText("LoRA")
-                    Pill("None", ws.adapter.isBlank(), { app.workspace.update { it.copy(adapter = "") } })
-                    (adapters + listOfNotNull(ws.adapter.takeIf { it.isNotBlank() && it !in adapters })).forEach { a ->
-                        Pill(a.removeSuffix(".safetensors"), ws.adapter == a, { app.workspace.update { it.copy(adapter = a) } })
+                OutlinedTextField(
+                    value = ws.lyrics,
+                    onValueChange = { v -> app.workspace.update { it.copy(lyrics = v) } },
+                    placeholder = {
+                        Text(
+                            if (ws.mode == "text2music") "Leave empty and the app writes them."
+                            else "Lyrics for the new take, used as written.",
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 4,
+                    colors = glassFieldColors(),
+                    shape = RoundedCornerShape(12.dp),
+                    textStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    STRUCTURE.forEach { name ->
+                        Pill("+ $name", false, {
+                            val tag = "[$name]"
+                            app.workspace.update {
+                                val l = if (it.lyrics.trim().equals(INSTRUMENTAL, ignoreCase = true)) "" else it.lyrics
+                                it.copy(lyrics = if (l.isEmpty() || l.endsWith("\n")) "$l$tag\n" else "$l\n$tag\n")
+                            }
+                        }, modifier = Modifier.weight(1f).defaultMinSize(minHeight = 44.dp), centered = true)
                     }
                 }
-                if (ws.adapter.isNotBlank()) {
-                    DimText("LoRA weight: ${"%.2f".format(ws.adapterScale)}")
-                    Slider(
-                        value = ws.adapterScale,
-                        onValueChange = { v -> app.workspace.update { it.copy(adapterScale = (v * 20).roundToInt() / 20f) } },
-                        valueRange = 0f..2f,
-                        colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
-                    )
-                }
             }
 
-            // 4. Action row
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (generating) {
-                    val t = rememberInfiniteTransition(label = "pulse")
-                    val a by t.animateFloat(0.55f, 1f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "a")
-                    GradientButton(
-                        "Generating...", onClick = {}, modifier = Modifier.weight(1f),
-                        colors = listOf(p.accent.copy(alpha = a), p.purple.copy(alpha = a)),
-                    )
-                    GhostButton("✕ Cancel", onClick = { running?.let { app.queue.cancel(it.id) } }, color = p.red)
-                } else {
-                    val label = flash ?: if (doneCount > 0) "✓ Done — Generate Again" else "Generate Music"
-                    GradientButton(label, onClick = { generate() }, modifier = Modifier.weight(1f))
-                }
-            }
-            if (!flashOn && ws.mode == "text2music" && !settingsState.skipLm) {
-                Pill(
-                    "⏸ Pause after the Stage 1 draft", ws.pauseAfterDraft,
-                    { app.workspace.update { it.copy(pauseAfterDraft = !it.pauseAfterDraft) } },
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GhostButton("🍺 BYOB", onClick = { openOverlay(Overlay.BYOB) }, modifier = Modifier.weight(1f))
-                GhostButton("🧺 Batch", onClick = { openOverlay(Overlay.BATCH) }, modifier = Modifier.weight(1f))
-                if (!flashOn) GhostButton(
-                    if (formatting) "Formatting..." else "✨ Format",
-                    onClick = { format() },
-                    enabled = !formatting && !generating,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            // 5. What Tune will use. Tap to change it there.
+            TuneSummary(ws.gen) { Nav.tab = Tab.TUNE }
+            Spacer(Modifier.height(4.dp))
         }
 
-        // 5. Live timer card
-        if (running != null) {
-            Spacer(Modifier.height(10.dp))
-            TimerCard(running.state as GenState.Running)
-        }
-        // Two-stage: the LM's draft waits here for Edit & Synthesize.
-        if (draftJob != null) {
-            Spacer(Modifier.height(10.dp))
-            GlassCard(Modifier.fillMaxWidth()) {
-                Text("📝 Stage 1 draft ready", color = p.text, fontWeight = FontWeight.SemiBold)
-                DimText(draftJob.request.caption.take(120))
-                GradientButton("Edit & Synthesize", onClick = { editingDraft = draftJob.id }, modifier = Modifier.fillMaxWidth())
-            }
-        }
         editingDraft?.let { id ->
             jobs.firstOrNull { it.id == id && it.state is GenState.Draft }?.let { j -> DraftEditor(j) { editingDraft = null } }
         }
-        Spacer(Modifier.height(12.dp))
+
+        // Pinned actions. Hidden with the keyboard, like the tab bar.
+        if (!keyboardOpen) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (missingModels.isNotEmpty()) {
+                    AttentionCard(
+                        title = "Models needed",
+                        detail = "Missing: ${missingModels.joinToString { it.label }}. The Mobile Fast Pack is about 3.5 GB.",
+                        titleColor = p.yellow,
+                        action = "Get models",
+                    ) {
+                        PhoneNav.startTab = PhoneNav.MODELS
+                        Nav.tab = Tab.PHONE
+                    }
+                }
+                if (draftJob != null) {
+                    AttentionCard(
+                        title = "📝 Stage 1 draft ready",
+                        detail = draftJob.request.caption.take(120),
+                        action = "Edit & Synthesize",
+                        primary = true,
+                    ) { editingDraft = draftJob.id }
+                }
+                if (running != null) {
+                    ProgressCard(running.state as GenState.Running, waiting, flash) { app.queue.cancel(running.id) }
+                } else if (flash != null) {
+                    Text(flash, color = p.text2, fontSize = 13.sp, fontStyle = FontStyle.Italic,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
+                }
+                if (menuOpen) {
+                    GlassCard(Modifier.fillMaxWidth(), padding = 6.dp) {
+                        MenuRow("One song", "Plan it and render it", selected = draftPossible && !draftFirst) {
+                            app.workspace.update { it.copy(pauseAfterDraft = false) }
+                            menuOpen = false
+                        }
+                        if (draftPossible) {
+                            MenuRow("Draft first", "Edit the plan before it renders", selected = draftFirst) {
+                                app.workspace.update { it.copy(pauseAfterDraft = true) }
+                                menuOpen = false
+                            }
+                        }
+                        MenuRow("Batch", "Queue 2 to 5 songs", selected = false) {
+                            menuOpen = false
+                            openOverlay(Overlay.BATCH)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GhostButton("🍺 BYOB", onClick = { openOverlay(Overlay.BYOB) }, modifier = Modifier.height(52.dp), color = p.yellow)
+                    val label = when {
+                        generating -> "Add to queue"
+                        draftFirst -> "Generate draft"
+                        else -> "Generate"
+                    }
+                    GradientButton(label, onClick = { menuOpen = false; generate() }, modifier = Modifier.weight(1f).height(52.dp))
+                    Box(
+                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, p.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .clickable(onClickLabel = "More ways to generate") { menuOpen = !menuOpen },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (menuOpen) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "More ways to generate", tint = p.accent,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** New song / Cover / Repaint / Extend as one bar of four equal parts. */
+@Composable
+private fun ModeSwitch(mode: String, onPick: (String) -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(p.surface.copy(alpha = 0.7f)).border(1.dp, p.border, shape).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        MODES.forEach { (id, label) ->
+            val on = mode == id
+            Box(
+                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(11.dp))
+                    .background(if (on) p.accent.copy(alpha = 0.18f) else Color.Transparent)
+                    .then(if (on) Modifier.border(1.dp, p.accent, RoundedCornerShape(11.dp)) else Modifier)
+                    .clickable { onPick(id) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = if (on) p.accent else p.text, fontSize = 13.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** A field's label, with a small action at its right. */
+@Composable
+private fun FieldLabel(text: String, trailing: @Composable () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        trailing()
+    }
+}
+
+/** Text button at least 44 dp tall, for actions beside a label. */
+@Composable
+private fun SmallAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        Modifier.defaultMinSize(minHeight = 44.dp, minWidth = 44.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (enabled) p.accent else p.text3, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    }
+}
+
+/** Length, Tempo, Key and Language as Tune has them; tapping opens Tune. */
+@Composable
+private fun TuneSummary(g: io.github.uni404x64.synthkit404.data.GenSettings, onOpen: () -> Unit) {
+    val p = LocalPalette.current
+    val dur = g.duration.trim().toFloatOrNull()?.takeIf { it > 0f }
+    val bpm = g.bpm.trim().toFloatOrNull()?.takeIf { it > 0f }
+    val cells = listOf(
+        "Length" to (dur?.let { mmss((it * 1000).toLong()) } ?: "Auto"),
+        "Tempo" to (bpm?.let { "${it.roundToInt()}" } ?: "Auto"),
+        "Key" to g.keyScale.trim().ifBlank { "Auto" },
+        "Language" to g.vocalLanguage.trim().ifBlank { "Auto" },
+    )
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(shape).background(p.glass).border(1.dp, p.border, shape)
+            .clickable(onClickLabel = "Open Tune", onClick = onOpen).padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        cells.forEach { (k, v) ->
+            Column(Modifier.weight(if (k == "Key") 1.3f else 1f)) {
+                Text(k, color = p.text2, fontSize = 11.sp)
+                Text(v, color = p.text, fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.accent)
+    }
+}
+
+/** Something waiting on the person, in the pinned area: models to get, a draft to edit. */
+@Composable
+private fun AttentionCard(
+    title: String,
+    detail: String,
+    action: String,
+    titleColor: Color? = null,
+    primary: Boolean = false,
+    onAction: () -> Unit,
+) {
+    val p = LocalPalette.current
+    GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
+        Text(title, color = titleColor ?: p.text, fontWeight = FontWeight.SemiBold)
+        if (detail.isNotBlank()) Text(detail, color = p.text2, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (primary) GradientButton(action, onClick = onAction, modifier = Modifier.fillMaxWidth())
+        else GhostButton(action, onClick = onAction, modifier = Modifier.fillMaxWidth())
     }
 }
 
 @Composable
-private fun TimerCard(st: GenState.Running) {
+private fun MenuRow(title: String, detail: String, selected: Boolean, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(detail, color = p.text2, fontSize = 12.sp)
+        }
+        if (selected) Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = p.accent)
+    }
+}
+
+/** The song that's rendering: timer, stage and percent, the queue, Cancel, and the trash talk. */
+@Composable
+private fun ProgressCard(st: GenState.Running, waiting: Int, flash: String?, onCancel: () -> Unit) {
     val p = LocalPalette.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(st.startedAt) { while (true) { now = System.currentTimeMillis(); delay(500) } }
     val secs = ((now - st.startedAt) / 1000).coerceAtLeast(0)
-    GlassCard(Modifier.fillMaxWidth()) {
+    GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Waveform(Modifier.width(70.dp).height(34.dp))
-            Spacer(Modifier.width(14.dp))
+            Waveform(Modifier.width(52.dp).height(30.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("${secs / 60}:${"%02d".format(secs % 60)}", color = p.accent, fontFamily = Mono,
-                    fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                val stage = when {
-                    st.stage.startsWith("Starting") || st.stage.startsWith("Loading") -> "Loading models..."
-                    st.stage.startsWith("Composing") || st.stage.startsWith("Writing") -> "LM Planning..."
-                    st.stage.startsWith("Synth") -> "Synthesizing..."
-                    st.stage.startsWith("Decoding") -> "Decoding audio..."
-                    else -> st.stage
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("${secs / 60}:${"%02d".format(secs % 60)}", color = p.accent, fontFamily = Mono,
+                        fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(10.dp))
+                    val stage = when {
+                        st.stage.startsWith("Starting") || st.stage.startsWith("Loading") -> "Loading models"
+                        st.stage.startsWith("Composing") || st.stage.startsWith("Writing") -> "Planning"
+                        st.stage.startsWith("Synth") -> "Rendering"
+                        st.stage.startsWith("Decoding") -> "Decoding audio"
+                        else -> st.stage
+                    }
+                    Text(stage + (st.fraction?.let { ", ${(it * 100).toInt()}%" } ?: ""), color = p.text2, fontSize = 14.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(stage + (st.fraction?.let { "  ${(it * 100).toInt()}%" } ?: ""), color = p.text2, fontSize = 14.sp)
+                if (waiting > 0) Text("$waiting more waiting", color = p.text2, fontSize = 12.sp)
+            }
+            GhostButton("Cancel", onClick = onCancel, color = p.red)
+        }
+        st.fraction?.let { f ->
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.border)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(f.coerceIn(0f, 1f)).background(p.accent))
             }
         }
+        if (flash != null) Text(flash, color = p.text2, fontSize = 13.sp, fontStyle = FontStyle.Italic)
     }
 }
 

@@ -188,13 +188,8 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                ToggleRow("Skip song planner (DiT only)", s.skipLm) { v ->
-                    app.settings.update { it.copy(skipLm = v) }
-                }
                 Text(
-                    "Goes straight to the DiT with your exact caption, lyrics and duration: no LM planning, " +
-                        "no audio codes. Ideal for BYOB prompts, uses less RAM and skips the LM stage. " +
-                        "Format still uses the LM.",
+                    "Skip the song planner now lives on the Tune tab.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

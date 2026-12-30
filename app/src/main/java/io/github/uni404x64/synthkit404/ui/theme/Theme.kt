@@ -108,7 +108,7 @@ fun buildPalette(ui: UiState): Palette {
             yellow = hex("#ffc107"),
             text = o("text", hex("#e4e4ee")),
             text2 = o("text2", hex("#9aa0b8")),
-            text3 = hex("#4a4e68"),
+            text3 = hex("#8088a3"),   // hints, Stop icon: ~5:1 on the dark panel (was #4a4e68, ~2.4:1)
         )
     } else {
         // Flashbang: light surfaces, no glow. Accent darkened for contrast.
@@ -131,7 +131,7 @@ fun buildPalette(ui: UiState): Palette {
             yellow = hex("#b07d00"),
             text = o("text", hex("#151826")),
             text2 = o("text2", hex("#4a5068")),
-            text3 = hex("#8b90a8"),
+            text3 = hex("#6b7088"),   // ~4.9:1 on white (was #8b90a8, ~3.3:1)
         )
     }
 }

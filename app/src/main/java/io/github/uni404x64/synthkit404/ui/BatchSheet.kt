@@ -58,7 +58,7 @@ fun BatchSheet(onClose: () -> Unit) {
         if (plan.items.size < Batch.MIN) { toast(plan.notes.lastOrNull() ?: "Need at least ${Batch.MIN} songs"); return }
         if (settings.isFlash) {
             val miss = flashMissing()
-            if (miss.isNotEmpty()) { toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Phone → Engine."); return }
+            if (miss.isNotEmpty()) { toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Settings → Engine."); return }
         } else {
             plan.items.firstNotNullOfOrNull { it.workspace.sourceProblem() }?.let { toast(it); return }
             val missing = app.models.missingRoles()

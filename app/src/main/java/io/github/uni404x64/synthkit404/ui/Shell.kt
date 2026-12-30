@@ -7,7 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -108,7 +108,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
     CREATE("Create", Icons.Rounded.AutoAwesome),
     TUNE("Tune", Icons.Rounded.Tune),
     LIBRARY("Library", Icons.Rounded.LibraryMusic),
-    PHONE("Phone", Icons.Rounded.PhoneAndroid),
+    PHONE("Settings", Icons.Rounded.Settings),
 }
 
 object Nav {
@@ -126,7 +126,7 @@ enum class Overlay(val title: String, val fromTop: Boolean, val fullScreen: Bool
     BATCH("🧺  Batch queue", fromTop = false),
 }
 
-// The v8 WebUI's trash talk, shown on the Generate button from the 5th render.
+// The v8 WebUI's trash talk, from the 5th render: its own line on Create, never the Generate label.
 val TRASH_TALK = listOf(
     "Did you get any good ones yet, or you gotta try again?",
     "Wow, you're actually putting in some effort. Hell yeah.",
@@ -224,6 +224,7 @@ fun Shell() {
                                 generating = generating,
                                 doneCount = doneCount,
                                 flash = flash,
+                                keyboardOpen = imeVisible,
                                 openOverlay = { overlay = it },
                             )
                             Tab.TUNE -> SettingsPanel()
@@ -278,7 +279,11 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text("SYNTHKIT 404", color = p.accent, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, fontSize = 14.sp)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text("SYNTHKIT 404", color = p.accent, fontWeight = FontWeight.Bold, letterSpacing = 3.sp, fontSize = 14.sp)
+                Spacer(Modifier.width(8.dp))
+                Text("v${io.github.uni404x64.synthkit404.BuildConfig.VERSION_NAME}", color = p.text3, fontSize = 11.sp, fontFamily = Mono)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val dot = when (engine) {
                     is EngineState.Ready -> p.green

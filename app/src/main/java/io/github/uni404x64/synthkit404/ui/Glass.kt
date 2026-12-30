@@ -146,6 +146,7 @@ fun Pill(
     modifier: Modifier = Modifier,
     leading: String? = null,
     onLongClick: (() -> Unit)? = null,
+    centered: Boolean = false,
 ) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(50)
@@ -160,8 +161,9 @@ fun Pill(
         base.clickable(onClick = onClick)
     }
     Row(
-        clickable.padding(horizontal = 14.dp, vertical = 9.dp),
+        clickable.padding(horizontal = if (centered) 6.dp else 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
     ) {
         if (leading != null) Text(leading, color = p.yellow, fontSize = 13.sp, modifier = Modifier.padding(end = 4.dp))
         Text(text, color = if (selected) p.accent else p.text, fontSize = 14.sp, maxLines = 1)

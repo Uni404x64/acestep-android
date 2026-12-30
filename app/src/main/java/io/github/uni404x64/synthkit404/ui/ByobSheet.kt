@@ -98,7 +98,7 @@ fun ByobSheet(onClose: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
         }
-        if (ui.byobEngine) DimText("⚙ Engine overrides are on (Phone → Engine): the prompt also teaches your AI the engine settings.")
+        if (ui.byobEngine) DimText("⚙ Engine overrides are on (Settings → Engine): the prompt also teaches your AI the engine settings.")
         DimText(
             if (ui.byobIncludeSettings) "Iterate: your current prompt, lyrics, tags, duration, BPM, key, meter and language ride along. " +
                 "Fields the AI leaves out stay as they are."
@@ -188,7 +188,7 @@ fun engineByobOptions(context: Context): EngineByob.Options {
     )
 }
 
-private const val ENGINE_OFF = "blocked while Advanced BYOB is OFF (Phone → Engine)"
+private const val ENGINE_OFF = "blocked while Advanced BYOB is OFF (Settings → Engine)"
 private val FENCES = Regex("```")
 
 /**

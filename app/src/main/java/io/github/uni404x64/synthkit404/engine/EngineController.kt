@@ -201,7 +201,7 @@ class EngineController(
         val slots = FlashEngine.resolveSlots(local, s)
         val missing = slots.filterValues { it == null }.keys
         if (missing.isNotEmpty()) {
-            fail("Flash needs ${missing.joinToString { it.label }}. Import the GGUFs in Phone → Engine → Flash.")
+            fail("Flash needs ${missing.joinToString { it.label }}. Import the GGUFs in Settings → Engine → Flash.")
         }
         val dir = models.dir()
         val port = freePort()

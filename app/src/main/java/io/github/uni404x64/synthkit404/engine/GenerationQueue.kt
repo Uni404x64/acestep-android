@@ -526,7 +526,7 @@ class GenerationQueue(
     private suspend fun runFlash(job: GenJob, client: MusicEngineClient, started: Long) {
         val id = job.id
         val s = settings.value
-        if (job.request.usesSource) throw IOException("Flash can't do Cover, Repaint or Extend. Switch to ACE-Step in Phone → Engine.")
+        if (job.request.usesSource) throw IOException("Flash can't do Cover, Repaint or Extend. Switch to ACE-Step in Settings → Engine.")
         val seed = (job.flashReplay?.get("seed")?.jsonPrimitive?.longOrNull)?.takeIf { it >= 0 }
             ?: job.request.seed.takeIf { it >= 0 } ?: Random.nextLong(0, Int.MAX_VALUE.toLong())
         val req = job.request.copy(seed = seed, pauseAfterDraft = false)
