@@ -45,7 +45,7 @@ Without them the APK is signed with a debug key that CI keeps cached.
 Locally:
 
 ```bash
-git clone --recurse-submodules https://github.com/Uni404x64/ace-step-mobile
+git clone --recurse-submodules https://github.com/Uni404x64/acestep-android
 export ANDROID_NDK_HOME=/path/to/ndk/r27c
 ENABLE_VULKAN=0 ENABLE_OPENCL=0 bash native/build-android.sh   # CPU only
 mkdir -p app/src/main/jniLibs/arm64-v8a
