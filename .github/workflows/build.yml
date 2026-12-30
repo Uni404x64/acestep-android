@@ -171,6 +171,17 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Hand the libs to build-apk. This container has no zstd, so its own
+      # cache is gzip, which a host runner can't restore; install zstd and
+      # save a copy under this run's key.
+      - name: zstd for the hand-off cache
+        run: (apt-get install -y -q zstd || (apt-get update -q && apt-get install -y -q zstd) || dnf install -y zstd) && zstd --version
+
+      - name: Hand off Hexagon libs
+        uses: actions/cache/save@v4
+        with:
+          path: native/out-hexagon
+          key: hexagon-run-${{ github.run_id }}
 
   build-apk:
     name: build-apk
@@ -191,22 +202,13 @@ jobs:
           key: ${{ needs.build-native.outputs.key }}
           fail-on-cache-miss: true
 
-      # The Hexagon job runs in a container without zstd, so its cache is
-      # gzip; hide zstd for this one restore so the cache versions match.
-      - name: Use gzip for the Hexagon cache
-        run: for z in zstd zstdmt unzstd; do p=$(command -v $z || true); [ -n "$p" ] && sudo mv "$p" "$p.off"; done; true
-
       - name: Fetch Hexagon libs
         id: hexdl
         uses: actions/cache/restore@v4
         with:
           path: native/out-hexagon
-          key: ${{ needs.build-hexagon.outputs.key }}
+          key: hexagon-run-${{ github.run_id }}
           fail-on-cache-miss: true
-
-      - name: Put zstd back
-        if: always()
-        run: for f in /usr/bin/*.off /usr/local/bin/*.off; do [ -e "$f" ] && sudo mv "$f" "${f%.off}"; done; true
 
       - name: Link fetched libs
         run: ln -sfn native/out native-out && ln -sfn native/out-hexagon hexagon-out
