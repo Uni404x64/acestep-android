@@ -56,7 +56,7 @@ fun DiagnosticsScreen(padding: PaddingValues, onBack: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            TextButton(onClick = onBack) { Text("‹ Back to Engine") }
+            TextButton(onClick = onBack) { Text("‹ Back to Settings") }
         }
         item {
             Panel("This phone") {

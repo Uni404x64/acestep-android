@@ -75,7 +75,7 @@ private val BASE_BACKENDS = listOf(Backend.CPU, Backend.OPENCL, Backend.VULKAN)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
+fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit, expert: Boolean = false) {
     val app = SynthKitApp.instance
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -95,7 +95,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
 
-        item {
+        if (!expert) item {
             Panel("Music engine") {
                 val engines = listOf(EngineSettings.ENGINE_ACESTEP to "ACE-Step 1.5", EngineSettings.ENGINE_ACEMUSIC to "ACE Music Flash")
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -118,11 +118,11 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
             }
         }
 
-        if (s.isFlash) item { FlashPanel(s) }
+        if (s.isFlash && !expert) item { FlashPanel(s) }
 
         item {
-            Panel("Engine backend") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            Panel(if (expert) "Decoder and planner" else "Engine backend") {
+                if (!expert) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     selectable.forEachIndexed { i, b ->
                         SegmentedButton(
                             selected = s.backend == b,
@@ -136,7 +136,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
                         ) { Text(b.label.substringBefore(" ")) }
                     }
                 }
-                if (selectable.contains(Backend.HEXAGON) && npu != NpuCheck.State.AVAILABLE) {
+                if (!expert && selectable.contains(Backend.HEXAGON) && npu != NpuCheck.State.AVAILABLE) {
                     Text(
                         when (npu) {
                             NpuCheck.State.CHECKING, NpuCheck.State.UNKNOWN -> "Checking for a Hexagon NPU..."
@@ -378,7 +378,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit) {
         }
 
         // Tucked at the very bottom on purpose: a testing tool, not an everyday setting.
-        item { AdvancedByobToggle() }
+        if (!expert) item { AdvancedByobToggle() }
     }
 }
 
@@ -475,7 +475,7 @@ fun precisionLabel(key: String): String = when (key) {
  * model folder, any quant), the import picker, and Flash's own launch options.
  */
 @Composable
-private fun FlashPanel(s: EngineSettings) {
+internal fun FlashPanel(s: EngineSettings) {
     val app = SynthKitApp.instance
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

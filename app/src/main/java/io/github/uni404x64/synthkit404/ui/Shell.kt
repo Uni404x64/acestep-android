@@ -204,6 +204,10 @@ fun Shell() {
             if (overlay != null) overlay = null else Nav.tab = Tab.CREATE
         }
         val tabs = rememberSaveableStateHolder()
+        // Another screen asked for a sheet (Settings → Theme and background opens Customize).
+        LaunchedEffect(OverlayRequest.pending) {
+            OverlayRequest.pending?.let { overlay = it; OverlayRequest.pending = null }
+        }
 
         Box(Modifier.fillMaxSize()) {
             AnimatedBackground(ui, palette, paused = generating)
