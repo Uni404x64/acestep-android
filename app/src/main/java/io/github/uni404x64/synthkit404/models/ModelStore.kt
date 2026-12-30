@@ -12,7 +12,8 @@ import java.io.File
 data class LocalModel(val file: File) {
     val name: String get() = file.name
     val size: Long get() = file.length()
-    val role: ModelRole? get() = ModelRole.of(name)
+    /** By name for the built-in files, else from inside the GGUF, so a renamed fine-tune still lands in its slot. */
+    val role: ModelRole? get() = ModelRole.of(name) ?: ModelRole.ofArch(GgufInfo.architecture(file))
 }
 
 /**
@@ -44,6 +45,36 @@ class ModelStore(private val context: Context, private val settings: AppSettings
             else -> null
         }
     }.sorted()
+
+    private val _catalog = kotlinx.coroutines.flow.MutableStateFlow(CustomCatalog.Loaded.NONE)
+
+    /** catalog.json from the model folder, merged over the built-in catalog. Errors fall back to built-in. */
+    val catalog: kotlinx.coroutines.flow.StateFlow<CustomCatalog.Loaded> = _catalog
+
+    fun catalogFile(): File = File(dir(), CustomCatalog.FILE_NAME)
+
+    /** Re-read catalog.json (start, folder switch, save, import, reset). */
+    fun reloadCatalog(): CustomCatalog.Loaded {
+        val text = runCatching { catalogFile().takeIf { it.isFile }?.readText() }.getOrNull()
+        return CustomCatalog.load(text).also { _catalog.value = it }
+    }
+
+    /** Write catalog.json and reload. Throws when the folder can't be written. */
+    fun saveCatalog(text: String): CustomCatalog.Loaded {
+        dir().mkdirs()
+        val f = catalogFile()
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
+        return reloadCatalog()
+    }
+
+    fun resetCatalog(): CustomCatalog.Loaded {
+        catalogFile().delete()
+        return reloadCatalog()
+    }
+
+    init { runCatching { reloadCatalog() } }
 
     /** The folder in use right now. */
     fun dir(): File = settings.value.sharedModelDir?.let { File(it) } ?: appDir

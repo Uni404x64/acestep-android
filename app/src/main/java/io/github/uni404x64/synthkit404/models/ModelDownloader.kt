@@ -129,7 +129,7 @@ class ModelDownloader(private val context: Context, private val store: ModelStor
             var have = if (part.exists()) part.length() else 0L
             if (f.size > 0 && have > f.size) { part.delete(); have = 0 }
             if (f.size == 0L || have < f.size) {
-                val req = Request.Builder().url(ModelCatalog.downloadUrl(f.name))
+                val req = Request.Builder().url(f.url ?: ModelCatalog.downloadUrl(f.name))
                     .apply { if (have > 0) header("Range", "bytes=$have-") }
                     .build()
                 http.newCall(req).execute().use { resp ->

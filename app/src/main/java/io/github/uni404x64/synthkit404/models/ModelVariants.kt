@@ -15,10 +15,20 @@ enum class ModelRole(val label: String) {
             fileName.startsWith("vae") -> VAE
             else -> null
         }
+
+        /** From the GGUF's general.architecture, as ace-server sorts files (model-registry.h). */
+        fun ofArch(arch: String?): ModelRole? = when (arch) {
+            "acestep-text-enc" -> TEXT_ENCODER
+            "acestep-lm" -> LM
+            "acestep-dit" -> DIT
+            "acestep-vae" -> VAE
+            else -> null
+        }
     }
 }
 
-data class RemoteFile(val name: String, val size: Long, val sha256: String?) {
+/** [url] null = the built-in repo's resolve URL for [name]. */
+data class RemoteFile(val name: String, val size: Long, val sha256: String?, val url: String? = null) {
     val role: ModelRole? get() = ModelRole.of(name)
 }
 

@@ -44,6 +44,53 @@ On a PC? The [ACE-Step Installer](https://github.com/Uni404x64/ACE-Step-Installe
   [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF)
   when you pick them.
 
+## Custom catalogs (bring your own GGUF sources)
+
+The built-in catalog lists the MIT models from Serveurperso/ACE-Step-1.5-GGUF. To add your own sources, such as a community fine-tune or a mirror, put a `catalog.json` in the model folder, or use **Settings → Models → Model catalog → Custom catalog**, which has Edit JSON, Import (from a file or an https link), Copy template and Reset.
+
+- **Where it lives:** next to the GGUFs, in whichever model folder is in use. With a shared folder like `Download/SynthKit404/models` it survives reinstalls. The app reads it again on start, on a folder switch, and on every save, import or reset.
+- **How it merges:** by `id`. A new id adds an entry. A built-in id (a built-in file's name without `.gguf`, like `acestep-v15-turbo-Q8_0`) overrides that file's `url`, `filename`, `size_bytes`, `sha256`, `license_label` or `recommended`, and `"disabled": true` hides it. Nothing is deleted.
+- **If it's broken:** the app shows the line or field that's wrong and uses the built-in catalog until it's fixed.
+
+Fields (`schema_version` is `1`):
+
+| Field | Required | Notes |
+|---|---|---|
+| `id` | yes | Letters, digits, `.`, `_`, `-` |
+| `engine` | new entries | `acestep` (ACE-Step 1.5) or `acemusic` (ACE Music Flash) |
+| `role` | new entries | `acestep`: `text_encoder`, `lm`, `dit`, `vae`. `acemusic`: `lm`, `dit`, `decoder` |
+| `filename` | new entries | A plain file name ending in `.gguf` |
+| `url` | no | `https://` only; `null` = you copy the file into the folder yourself |
+| `group`, `variant`, `quant` | no | Where it shows in the list; taken from the file name when left out |
+| `size_bytes`, `sha256` | no | The download's size and checksum; without them the server's length is used and nothing is checked |
+| `license_label` | no | Shown on the row; default `Custom` |
+| `recommended`, `disabled` | no | `true` or `false` |
+
+`packs` (optional) bundles entries for one download: `{ "id", "label", "note", "entries": [ids] }`. Pack entries can be your ids or built-in ids.
+
+```json
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "my-finetune-dit-q8",
+      "engine": "acestep",
+      "role": "dit",
+      "group": "Community",
+      "variant": "My fine-tune",
+      "quant": "Q8_0",
+      "filename": "my-finetune-dit-Q8_0.gguf",
+      "url": "https://huggingface.co/owner/repo/resolve/main/model.gguf"
+    }
+  ],
+  "packs": [
+    { "id": "my-pack", "label": "My pack", "entries": ["my-finetune-dit-q8", "Qwen3-Embedding-0.6B-Q8_0", "vae-BF16"] }
+  ]
+}
+```
+
+The engines find each file's role from the GGUF itself, so a renamed file still lands in its slot. Downloaded custom files show up in Pick models, under On this phone (with Delete), and on Engine and speed for ACE Music Flash. Check the license of anything you add: the app downloads what you point it at and doesn't check licenses.
+
 ## Building
 
 CI does everything (`.github/workflows/build.yml`): `build-native` builds
