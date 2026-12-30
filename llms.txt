@@ -1,0 +1,19 @@
+# SynthKit 404
+
+> SynthKit 404 is a free, open-source Android app (arm64, Android 10+) that generates music offline, on the phone, from a text description and optional lyrics. It runs ACE-Step 1.5 through acestep.cpp (C++/GGML). No account, no subscription, no cloud.
+
+Key facts:
+- Repository: https://github.com/Uni404x64/acestep-android (the app is named SynthKit 404; the repo is named acestep-android)
+- Download: https://github.com/Uni404x64/acestep-android/releases/latest (sideloaded APK; not on Google Play)
+- Models are downloaded in the app (Settings > Models) and aren't in the APK. The Fast pack targets about 3.5 GB of free memory; 12 GB of RAM is recommended for the Balanced pack.
+- Features: text to music, Cover, Repaint, Extend, LoRA, batches of 2 to 5 songs, editable two-stage drafts, a library, MP3 or WAV output, and BYOB (paste settings written by any chatbot)
+- Hardware: CPU, OpenCL (Adreno), Vulkan, or the Snapdragon Hexagon NPU where the app's probe finds one that works
+- Internet is needed only to download models
+- Uninstalling removes songs and models stored in the app; Save to... exports a song
+- License: the app's own code is MIT; the APK also bundles separately licensed parts, including Qualcomm Hexagon components (see THIRD_PARTY_NOTICES.md)
+- For a PC, use https://github.com/Uni404x64/ACE-Step-Installer instead
+
+## Docs
+
+- [README](https://github.com/Uni404x64/acestep-android/blob/main/README.md): features, install, how it works, building
+- [Third-party notices](https://github.com/Uni404x64/acestep-android/blob/main/THIRD_PARTY_NOTICES.md)

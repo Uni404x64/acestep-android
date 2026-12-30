@@ -1,15 +1,32 @@
-# SynthKit 404
+# SynthKit 404: offline AI music generator for Android
 
-Offline music generation on Android. One APK bundles
-[acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (ACE-Step 1.5 in
-C++17/GGML) and talks to it over localhost HTTP. No Python, no PyTorch, no JNI.
+**[Download the latest APK](https://github.com/Uni404x64/acestep-android/releases/latest)** | [Website](https://uni404x64.github.io/synthkit-404/)
 
-Pick a model pack in 📱 Phone → Models, describe a track in Create and hit
-Generate. Everything renders on the phone: CPU, OpenCL, Vulkan, or the
-Snapdragon Hexagon NPU where the app's probe finds one. Also in the box:
-Library with re-render and per-song logs, Cover / Repaint / Extend, LoRA,
-BYOB (paste JSON from any chatbot), a 2-5 song batch queue, and the optional
-ACE Music Flash engine for GGUFs you bring yourself.
+Describe a song, add lyrics if you want, and your phone generates it. SynthKit 404 is a free, open-source Android app that runs the [ACE-Step 1.5](https://github.com/ACE-Step/ACE-Step-1.5) text-to-music model on the device itself. There's no account, no subscription, no credits and no cloud: once the models are downloaded, it works in airplane mode.
+
+## What it does
+
+- **Text to music:** describe the style, write lyrics or go instrumental, and set the length, tempo, key and language, or leave them on automatic.
+- **Cover, Repaint and Extend:** rework a track, redo one section, or continue past its end.
+- **Batch queue:** line up 2 to 5 songs and let them render one after another.
+- **BYOB (bring your own bot):** copy a prompt into any AI chatbot, paste its answer back, and the song settings fill in.
+- **LoRA support** and a two-stage draft you can edit before the final render.
+- **Library:** star, rename, re-render, share, or save songs as MP3 or WAV.
+- **Runs on what the phone has:** CPU, OpenCL (Adreno), Vulkan, or the Snapdragon Hexagon NPU where the app finds one that works.
+- **ACE Music Flash (optional):** a second engine for GGUF files you bring yourself.
+
+## Install
+
+1. Open the [latest release](https://github.com/Uni404x64/acestep-android/releases/latest) on your phone and download the `.apk`. You need a 64-bit ARM phone with Android 10 or newer.
+2. Open it. Android asks once to allow installs from your browser.
+3. Go to Settings, open Models, and download a pack. **Fast** targets about 3.5 GB of free memory; for **Balanced**, 12 GB of RAM is recommended.
+4. Describe a track in Create and tap Generate.
+
+For automatic updates, add `https://github.com/Uni404x64/acestep-android` to [Obtainium](https://github.com/ImranR98/Obtainium).
+
+Songs and models live inside the app, so uninstalling removes them. Use **Save to…** for anything you want to keep.
+
+On a PC? The [ACE-Step Installer](https://github.com/Uni404x64/ACE-Step-Installer) sets up ACE-Step 1.5 on Windows and Linux. For offline dictation and voices on Android, see [SpeechKit 404](https://github.com/Uni404x64/parakeet-kokoro-android).
 
 ## How it works
 
@@ -26,11 +43,6 @@ ACE Music Flash engine for GGUFs you bring yourself.
 - Models (GGUF, MIT) download from
   [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF)
   when you pick them.
-
-## Requirements
-
-- arm64 Android 10+ (API 29). 12 GB RAM recommended for the Balanced pack;
-  the Fast pack targets about 3.5 GB free.
 
 ## Building
 
@@ -70,11 +82,10 @@ gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
 - **One APK per build:** `v0.1.N` carries every backend: CPU, OpenCL, Vulkan
   and the Hexagon NPU. The app's own code is MIT; the APK as a whole also
   bundles the Qualcomm Hexagon runtime libraries above. Hexagon is offered only
-  on phones where the app's runtime probe finds the NPU. Earlier builds also
-  had a separate `npu-v0.1.N` prerelease; that split is gone, so an Obtainium
-  `npu` filter or prerelease tracking can be removed.
+  on phones where the app's runtime probe finds the NPU.
 - **ACE Music Flash (optional):** Includes the optional open-source `acemusic.cpp` (`am-server`) backend for user-supplied GGUFs (`lm`, `dit`, `decoder`). Weights are not included and have their own license. Model by [ACE Music](https://acemusic.ai). acemusic.cpp is MIT; its adapted reference code is Apache-2.0 and its language detector ports langid.py / py3langid (BSD).
 - **Model weights** are not in the APK. The app downloads them when you ask,
   from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF),
   under their own licenses: ACE-Step 1.5 (MIT) and Qwen3-Embedding-0.6B
   (Apache 2.0).
+- SynthKit 404 is not affiliated with ACE Studio, ACE Music or Qualcomm.

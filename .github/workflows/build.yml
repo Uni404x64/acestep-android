@@ -134,7 +134,7 @@ jobs:
         id: key
         run: |
           ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
-          echo "key=hexagon-${ggml_sha:0:12}-${{ hashFiles('native/build-hexagon.sh', 'native/audit-hexagon.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "key=hexagon-${ggml_sha:0:12}-${{ hashFiles('native/build-hexagon.sh') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Hexagon build
         id: cache
@@ -146,20 +146,6 @@ jobs:
       - name: Build ggml-hexagon + HTP skels
         if: steps.cache.outputs.cache-hit != 'true'
         run: bash native/build-hexagon.sh
-
-      # License evidence from the real SDK in this image (kept as a private
-      # Actions artifact for the audit; nothing from the SDK is committed).
-      - name: License audit
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: bash native/audit-hexagon.sh
-
-      - uses: actions/upload-artifact@v4
-        if: steps.cache.outputs.cache-hit != 'true'
-        continue-on-error: true   # private evidence only; a full artifact quota must not block a release
-        with:
-          name: hexagon-license-audit
-          path: native/audit-hexagon/
-          retention-days: 14
 
       - name: Summary
         run: |
@@ -311,14 +297,14 @@ jobs:
 
           - APK SHA-256: \`${{ steps.apk.outputs.sha }}\`
           - acestep.cpp: \`${{ steps.native.outputs.ace_short }}\` ([ServeurpersoCom/acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp/commit/${{ steps.native.outputs.ace_short }}))
-          - acemusic.cpp (optional Flash engine): \`${{ steps.native.outputs.am_short }}\` ([ServeurpersoCom/acemusic.cpp](https://github.com/ServeurpersoCom/acemusic.cpp/commit/${{ steps.native.outputs.am_short }})). Flash weights are not included and have their own license.
+          - acemusic.cpp (optional Flash engine): \`${{ steps.native.outputs.am_short }}\` ([ServeurpersoCom/acemusic.cpp](https://github.com/ServeurpersoCom/acemusic.cpp/commit/${{ steps.native.outputs.am_short }})). Flash weights are not included and have their own license. Model by [ACE Music](https://acemusic.ai).
           - Native backends: ${{ steps.native.outputs.backends }}
           - Signing: ${SIGNING}
           - arm64-v8a, Android 10+ (API 29)
 
           - Hexagon NPU kernels: HTP ${{ steps.native.outputs.htp }}, offered only on phones where the app's probe finds the NPU
 
-          One APK for every phone. SynthKit 404's own code is MIT. The APK also bundles the Qualcomm Hexagon NPU runtime pieces (\`libggml-hexagon.so\`, \`libggml-htp-v*.so\`), built with the Qualcomm Hexagon SDK and not covered by the MIT license; see THIRD_PARTY_NOTICES.md.
+          One APK for every phone. SynthKit 404's own code is MIT. The APK also bundles the Qualcomm Hexagon NPU runtime pieces (\`libggml-hexagon.so\`, \`libggml-htp-v*.so\`), built with the Qualcomm Hexagon SDK and not covered by the MIT license; see THIRD_PARTY_NOTICES.md. Not affiliated with Qualcomm, ACE Studio or ACE Music.
           EOF
           sed -i 's/^          //' dist/notes.md
           cat dist/notes.md
