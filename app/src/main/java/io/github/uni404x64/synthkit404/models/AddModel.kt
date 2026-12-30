@@ -61,12 +61,71 @@ object AddModel {
 
     private fun isGgufLink(u: String) = u.substringBefore('?').substringBefore('#').lowercase().endsWith(".gguf")
 
+    private val DECOR = Regex("""^[\s>*_`"'“”‘’•·-]*(?:\d+[.)]\s+)?[\s*_`"'“”‘’]*|[\s*_`"'“”‘’.!,;:]*$""")
+
+    /** A line with its markdown and quote decoration (bullets, bold, backticks, quotes) removed. */
+    private fun clean(line: String) = line.replace(DECOR, "").replace("**", "").replace("`", "").trim()
+
+    /** owner/repo, owner/repo @QUANT, or a repo link (+ @QUANT) that is the whole line. */
+    private fun repoLine(raw: String): Paste.Repo? {
+        val line = clean(raw)
+        if (line.isEmpty()) return null
+        val link = Regex("""^(https://\S+?)(?:\s*@?\s*((?:I?Q\d+(?:_[0-9KSMLX]+)*)|BF16|F16|F32))?$""", RegexOption.IGNORE_CASE).find(line)
+        if (link != null) {
+            val u = link.groupValues[1]
+            if (isGgufLink(u)) return null
+            val repo = hfRepo(u) ?: return null
+            return Paste.Repo(repo, link.groupValues[2].takeIf { it.isNotBlank() }?.uppercase() ?: quantOn(line))
+        }
+        val m = BARE.find(line) ?: return null
+        val owner = m.groupValues[1]; val name = m.groupValues[2].trimEnd('.')
+        if (owner.lowercase() in REPO_SEG_RESERVED || owner.all { it.isDigit() } || name.all { it.isDigit() }) return null
+        if (looksLikeProse(owner, name)) return null
+        val q = m.groupValues[3].takeIf { it.isNotBlank() }?.uppercase()?.takeIf { QUANT.matches(it) }
+        return Paste.Repo("$owner/$name", q)
+    }
+
+    /**
+     * The AI's last word wins: scanning up from the bottom, the first line
+     * that is just a repo (owner/repo, @QUANT, or its link) is the answer,
+     * past a few short sign-off lines like "Enjoy!". A line with any other
+     * link stops the scan, so pasted .gguf links keep their place.
+     */
+    private fun lastRepoLine(text: String): Paste.Repo? {
+        var skipped = 0
+        for (raw in text.lines().asReversed()) {
+            if (raw.isBlank()) continue
+            repoLine(raw)?.let { return it }
+            if (URL.containsMatchIn(raw) || ++skipped > 3) return null
+        }
+        return null
+    }
+
+    /**
+     * Everything the paste could mean, best first: the answer, then the other
+     * repos it names (tried in turn when the answer has no usable GGUFs).
+     */
+    fun parseAll(text: String): List<Paste> {
+        val first = lastRepoLine(text) ?: parseOrder(text)
+        if (first == Paste.Nothing) return listOf(first)
+        val chosen = when (first) { is Paste.Repo -> first.repo; is Paste.Files -> first.repo; is Paste.File -> first.repo; else -> null }
+        val others = LinkedHashSet<String>()
+        for (raw in text.lines()) {
+            repoLine(raw)?.let { others += it.repo }
+            URL.findAll(raw).mapNotNull { hfRepo(it.value) }.forEach { others += it }
+        }
+        chosen?.let { others.remove(it) }
+        return listOf(first) + others.take(3).map { Paste.Repo(it, null) }
+    }
+
+    fun parse(text: String): Paste = parseAll(text).first()
+
     /**
      * Strict order: (1) two or more .gguf links; (2) a huggingface.co repo
      * link, with @QUANT or a quant token on the same line; (3) one .gguf
      * link; (4) a bare owner/repo alone on its own line.
      */
-    fun parse(text: String): Paste {
+    private fun parseOrder(text: String): Paste {
         val urls = URL.findAll(text).map { it.value.trimEnd('.', ',', ';', ':', '!', '?') }.toList()
         val ggufs = urls.filter(::isGgufLink).distinct()
         if (ggufs.size >= 2) {

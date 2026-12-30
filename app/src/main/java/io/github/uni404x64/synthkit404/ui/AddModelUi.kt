@@ -212,10 +212,10 @@ private fun AddModelDialog(onDismiss: () -> Unit) {
                         Button(onClick = {
                             busy = true; error = null
                             scope.launch {
-                                val paste = AddModel.parse(text)
+                                val pastes = AddModel.parseAll(text)
                                 val local = withContext(Dispatchers.IO) { localSizes() }
                                 val slots = withContext(Dispatchers.IO) { runCatching { app.models.localSlots() }.getOrDefault(emptySet()) }
-                                AddModelFetch.resolve(paste, ram, local, slots)
+                                AddModelFetch.resolveFirst(pastes, ram, local, slots)
                                     .onSuccess { plan = it }
                                     .onFailure { e -> error = (e as? AddModel.FailureException)?.message ?: AddModel.message(AddModel.Failure.Other(e.message ?: "Something went wrong")) }
                                 busy = false

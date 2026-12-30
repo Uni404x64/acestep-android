@@ -51,6 +51,33 @@ class AddModelTest {
         assertEquals(Paste.Nothing, AddModel.parse(""))
     }
 
+    private val cited = """
+        I looked on Hugging Face. The original weights are at https://huggingface.co/someone-else/original-model
+        and the card at https://huggingface.co/someone-else/original-model/blob/main/README.md explains the license.
+        For your 16 GB phone the best fit is the Q8_0 split GGUF, which is MIT licensed.
+    """.trimIndent()
+
+    @Test fun lastLineWinsOverACitedLink() {
+        val want = Paste.Repo("someone/music-gguf", "Q8_0")
+        assertEquals(want, AddModel.parse("$cited\n\nsomeone/music-gguf @Q8_0"))
+        assertEquals(want, AddModel.parse("$cited\n**someone/music-gguf @Q8_0**"))
+        assertEquals(want, AddModel.parse("$cited\n`someone/music-gguf @Q8_0`"))
+        assertEquals(want, AddModel.parse("$cited\n- `someone/music-gguf @Q8_0`\n\nEnjoy!"))
+        assertEquals(want, AddModel.parse("$cited\n> \"https://huggingface.co/someone/music-gguf @Q8_0\""))
+    }
+
+    @Test fun otherReposAreFallbacks() {
+        val all = AddModel.parseAll("$cited\nsomeone/music-gguf @Q8_0")
+        assertEquals(Paste.Repo("someone/music-gguf", "Q8_0"), all.first())
+        assertEquals(listOf(Paste.Repo("someone-else/original-model", null)), all.drop(1))
+    }
+
+    @Test fun pastedGgufLinksKeepTheirPlace() {
+        val a = "https://huggingface.co/someone/music-gguf/resolve/main/dit-Q8_0.gguf"
+        val b = "https://huggingface.co/someone/music-gguf/resolve/main/lm-Q8_0.gguf"
+        assertEquals(Paste.Files(listOf(a, b), "someone/music-gguf"), AddModel.parse("other/repo\n$a\n$b"))
+    }
+
     @Test fun reservedOwnersAreNotRepos() {
         assertEquals(Paste.Nothing, AddModel.parse("https://huggingface.co/docs/hub"))
         assertEquals(Paste.Nothing, AddModel.parse("https://huggingface.co/spaces/x"))

@@ -97,6 +97,21 @@ object AddModelFetch {
 
     private fun nameOf(url: String) = URLDecoder.decode(url.substringBefore('?').substringBefore('#').substringAfterLast('/'), "UTF-8")
 
+    /** Try the answer, then the other repos the paste names, when one has no usable GGUFs. */
+    suspend fun resolveFirst(
+        pastes: List<AddModel.Paste>, ramGb: Int, local: Map<String, Long>, localSlots: Set<AddModel.Slot>,
+    ): Result<AddModel.Plan> {
+        var first: Result<AddModel.Plan>? = null
+        for (p in pastes) {
+            val r = resolve(p, ramGb, local, localSlots)
+            if (first == null) first = r
+            if (r.isSuccess) return r
+            val f = (r.exceptionOrNull() as? FailureException)?.failure
+            if (f != Failure.NoGguf && f != Failure.WrongEngine) return first ?: r
+        }
+        return first ?: Result.failure(FailureException(Failure.NothingPasted))
+    }
+
     /**
      * Turn a paste into a plan for this phone. [local] is name -> size of the
      * GGUFs in the model folder; [localSlots] the slots they fill.
