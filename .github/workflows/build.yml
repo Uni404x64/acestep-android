@@ -174,6 +174,9 @@ jobs:
     needs: [build-native, build-hexagon]
     if: ${{ !cancelled() && needs.build-native.result == 'success' && needs.build-hexagon.result == 'success' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # the release
+      actions: write    # delete this run's one-use hand-off cache
     steps:
       - uses: actions/checkout@v4
         with:
@@ -280,13 +283,19 @@ jobs:
           unzip -l "$apk" | grep -q 'lib/arm64-v8a/libggml-htp-v' || { echo "::error::APK has no HTP kernels"; exit 1; }
           bash .github/scripts/stage-apk.sh "$apk" "synthkit404-v0.1.${GITHUB_RUN_NUMBER}-arm64-v8a.apk" "APK"
 
+      # main ships the APK as a release asset (not counted against Actions
+      # storage), so only PR and other-branch builds upload it, for one day.
       - uses: actions/upload-artifact@v4
-        continue-on-error: true   # the release below carries the APK; the artifact is a convenience
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        continue-on-error: true
         with:
           name: apk
-          path: dist/
+          path: |
+            dist/${{ steps.apk.outputs.name }}
+            dist/${{ steps.apk.outputs.name }}.sha256
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
+          compression-level: 0
 
       # Releases only from main; phase-* branches build and upload artifacts.
       - name: Release notes
@@ -322,3 +331,12 @@ jobs:
           files: |
             dist/${{ steps.apk.outputs.name }}
             dist/${{ steps.apk.outputs.name }}.sha256
+
+      # The Hexagon hand-off cache is for this run only; drop it whatever
+      # happened. (The native cache is keyed by source and reused, so it stays.)
+      - name: Delete this run's hand-off cache
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "hexagon-run-${{ github.run_id }}" --repo "$GITHUB_REPOSITORY" || echo "nothing to delete"
