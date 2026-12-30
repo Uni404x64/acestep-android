@@ -64,6 +64,8 @@ data class GenSettings(
 @Serializable
 data class Workspace(
     val mode: String = "text2music", // text2music | repaint | cover | extend
+    /** The song's name; blank = the saved song is named from the description and tags. */
+    val title: String = "",
     val prompt: String = "",
     val lyrics: String = "",
     val activeTags: List<String> = emptyList(),
@@ -119,6 +121,7 @@ data class Workspace(
         lmTopP = gen.lmTopP.trim().toFloatOrNull() ?: 0.9f,
         lmTopK = gen.lmTopK.trim().toFloatOrNull()?.toInt()?.coerceIn(0, 1000) ?: 0,
         uiPrompt = prompt,
+        title = title.trim().take(80),
         uiTags = activeTags,
         taskType = when (mode) {
             "cover" -> "cover"

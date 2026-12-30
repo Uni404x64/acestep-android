@@ -185,7 +185,11 @@ fun shareRecipe(context: Context, item: io.github.uni404x64.synthkit404.data.Lib
 
 fun shareTrack(context: Context, t: Track) {
     runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", t.audio)
+        // Shared under the song's name, not track.mp3: a copy in cache/share, replaced on each share.
+        val dir = java.io.File(context.cacheDir, "share").apply { deleteRecursively(); mkdirs() }
+        val named = java.io.File(dir, saveName(t))
+        t.audio.copyTo(named, overwrite = true)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", named)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = if (t.audio.extension == "wav") "audio/wav" else "audio/mpeg"
             putExtra(Intent.EXTRA_STREAM, uri)

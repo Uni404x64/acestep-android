@@ -299,7 +299,19 @@ fun WorkspaceCard(
                 }
             }
 
-            // 3. Description, with Format beside the label and the tags under the box.
+            // 3. The song's name (BYOB fills it in). Blank = named from the description.
+            OutlinedTextField(
+                value = ws.title,
+                onValueChange = { v -> app.workspace.update { it.copy(title = v.take(80)) } },
+                placeholder = { Text("Song name (BYOB names it, or type one)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = glassFieldColors(),
+                shape = RoundedCornerShape(12.dp),
+                textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            )
+
+            // 4. Description, with Format beside the label and the tags under the box.
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FieldLabel("What should it sound like?") {
                     if (!flashOn) SmallAction(

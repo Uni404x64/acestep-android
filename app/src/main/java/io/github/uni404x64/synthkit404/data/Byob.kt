@@ -36,6 +36,7 @@ object Byob {
     private val SYSTEM_PROMPT = """
 ACE-Step 1.5 input. One json code block per track; Batch takes up to 5.
 
+"title": the song's name, a few words; required on every new track
 "test_label": name shown in the Batch list and the paste report
 "tags": [strings], put in front of prompt with ", "
 "prompt": the sound
@@ -70,6 +71,7 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
     fun snapshot(ws: Workspace): JsonObject {
         val g = ws.gen
         return buildJsonObject {
+            put("title", ws.title)
             putJsonArray("tags") { ws.activeTags.forEach { add(JsonPrimitive(it)) } }
             put("prompt", ws.prompt)
             put("lyrics", ws.lyrics)
@@ -176,6 +178,7 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
 
     /** Every key normal BYOB reads, normalized (lower case, letters and digits only). */
     val SONG_KEYS: Set<String> = listOf(
+        "title", "song_title", "song_name",
         "prompt", "caption", "style", "description", "lyrics", "lyric", "tags", "tag",
         "audio_duration", "duration", "length", "duration_sec", "duration_seconds", "bpm", "tempo",
         "key_scale", "key", "keyscale", "scale", "musical_key",
@@ -187,7 +190,7 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
     ).map { k -> k.lowercase().filter { it.isLetterOrDigit() } }.toSet()
 
     /** Labels and notes a bot adds around the fields: never reported as unknown. */
-    val META_KEYS: Set<String> = setOf("testlabel", "label", "testname", "test", "name", "title", "notes", "note",
+    val META_KEYS: Set<String> = setOf("testlabel", "label", "testname", "test", "name", "notes", "note",
         "comment", "comments", "explanation", "why", "reason", "engine")
 
     fun normField(k: String) = normKeyName(k)
@@ -246,6 +249,17 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
         }
         if (newPrompt != null) ok("prompt")
         val blankSlate = !includeSettings && promptF !is Field.Absent
+
+        // The song's name. Required on a new track: a block without one still applies,
+        // the report says it's missing, and the song is named from its description.
+        when (val f = field("title", "song_title", "song_name")) {
+            is Field.Value -> { w = w.copy(title = unescape(rawString(f)).replace(Regex("\\s+"), " ").trim().take(80)); ok("title") }
+            Field.Auto -> { w = w.copy(title = ""); ok("title") }
+            Field.Absent -> when {
+                blankSlate -> { w = w.copy(title = ""); bad("title", "missing, so the song is named from its description") }
+                newPrompt != null && w.title.isBlank() -> bad("title", "missing, so the song is named from its description")
+            }
+        }
 
         when (val f = field("lyrics", "lyric")) {
             is Field.Value -> { w = w.copy(lyrics = unescape(rawString(f))); ok("lyrics") }

@@ -587,7 +587,7 @@ class GenerationQueue(
         File(dir, "request.json").writeText(ace.toString())
         stage1?.let { File(dir, "stage1.json").writeText(it.toString()) }
         latent?.let { File(dir, "latent.vae").writeBytes(it.body) }
-        val title = req.caption.trim().ifEmpty { "Untitled" }.take(80)
+        val title = req.title.trim().ifEmpty { req.caption.trim().ifEmpty { "Untitled" } }.take(80)
         val bpm = stage1?.get("bpm")?.jsonPrimitive?.intOrNull ?: req.bpm
         val key = stage1?.get("keyscale")?.jsonPrimitive?.contentOrNull ?: req.keyScale
         // Source tasks take their length from the source, so read the file;
@@ -597,6 +597,7 @@ class GenerationQueue(
             ?: ace["duration"]?.jsonPrimitive?.doubleOrNull ?: audioSeconds(audioFile) ?: 30.0
         val meta = buildJsonObject {
             put("title", title)
+            if (req.title.isNotBlank()) put("song_title", req.title.trim().take(80))
             put("created_at", now)
             put("took_ms", tookMs)
             put("backend", backend.id)

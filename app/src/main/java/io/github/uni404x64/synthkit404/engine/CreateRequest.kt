@@ -24,6 +24,8 @@ data class CreateRequest(
     val lmTopK: Int = 0, // 0 = off
     /** What the user typed and which tags were on, for Library "Reapply". */
     val uiPrompt: String = "",
+    /** The song's name (BYOB "title" or typed on Create); blank = named from the description. Never sent to the engine. */
+    val title: String = "",
     val uiTags: List<String> = emptyList(),
     /** text2music | cover | repaint (Extend is a repaint past the source's end). */
     val taskType: String = "text2music",

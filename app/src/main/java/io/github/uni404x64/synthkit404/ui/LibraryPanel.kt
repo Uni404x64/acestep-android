@@ -78,7 +78,7 @@ object LibraryNav {
     var tab by mutableIntStateOf(ALL)
 }
 
-private enum class MorePage { MENU, MY_WAY, PLAN, DETAILS }
+private enum class MorePage { MENU, RENAME, MY_WAY, PLAN, DETAILS }
 
 /**
  * Library: one list. Filters on top, then the song that's rendering and the
@@ -374,6 +374,7 @@ private fun MoreDialog(item: LibraryItem, onClose: () -> Unit, onNewTake: (() ->
     var page by remember(item.id) { mutableStateOf(MorePage.MENU) }
     val title = when (page) {
         MorePage.MENU -> item.track.title.ifBlank { "Untitled" }
+        MorePage.RENAME -> "Rename"
         MorePage.MY_WAY -> "New take, my way"
         MorePage.PLAN -> "Plan and score"
         MorePage.DETAILS -> "Details and log"
@@ -383,6 +384,7 @@ private fun MoreDialog(item: LibraryItem, onClose: () -> Unit, onNewTake: (() ->
             MorePage.MENU -> {
                 if (onNewTake != null) MoreRow("New take", if (item.isFlash) "Same plan, codes and seeds" else "New seed, same plan", onClick = onNewTake)
                 if (item.canFlashRerender) MoreRow("New take, my way", "Pick the steps and sound model") { page = MorePage.MY_WAY }
+                MoreRow("Rename", "Shown in the Library and used as the file name") { page = MorePage.RENAME }
                 MoreRow("Copy prompt", null) {
                     copyPlain(context, item.caption)
                     Toast.makeText(context, "Prompt copied", Toast.LENGTH_SHORT).show()
@@ -394,6 +396,19 @@ private fun MoreDialog(item: LibraryItem, onClose: () -> Unit, onNewTake: (() ->
                 Box(Modifier.fillMaxWidth().height(1.dp).background(p.border))
                 Spacer(Modifier.height(6.dp))
                 MoreRow("Delete", null, color = p.red, onClick = onDelete)
+            }
+            MorePage.RENAME -> {
+                var name by remember(item.id) { mutableStateOf(item.songTitle) }
+                GridField("Song name", name, { name = it.take(80) }, Modifier.fillMaxWidth(), placeholder = "Leave empty to use the description")
+                GradientButton("Save name", onClick = {
+                    // Outlives the dialog, which closes right away.
+                    val n = name
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                        runCatching { SynthKitApp.instance.library.rename(item, n) }
+                    }
+                    Toast.makeText(context, "Renamed", Toast.LENGTH_SHORT).show()
+                    onClose()
+                }, modifier = Modifier.fillMaxWidth())
             }
             MorePage.MY_WAY -> FlashTakeControls(item) { onClose() }
             MorePage.PLAN -> {

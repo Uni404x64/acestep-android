@@ -45,7 +45,7 @@ class ByobTest {
         assertTrue(p.contains("\n\nCurrent track:\n"))
         val json = p.substringAfter("Current track:\n")
         val o = Json.parseToJsonElement(json).jsonObject
-        assertEquals(setOf("tags", "prompt", "lyrics", "audio_duration", "bpm", "key_scale", "time_signature", "vocal_language"), o.keys)
+        assertEquals(setOf("title", "tags", "prompt", "lyrics", "audio_duration", "bpm", "key_scale", "time_signature", "vocal_language"), o.keys)
         assertTrue(o["tags"] is JsonArray)
         assertEquals(60, o["audio_duration"]!!.jsonPrimitive.int)
         assertTrue(o["bpm"] is JsonNull)
@@ -214,7 +214,7 @@ class ByobTest {
         assertEquals(listOf("prompt", "tags", "audio_duration", "key_scale", "seed"), r.applied)
         assertEquals("F# minor", r.workspace.gen.keyScale)
         assertEquals(r.applied.size, r.count)
-        assertEquals(setOf("bpm", "audio_format", "lm_top_p"), r.rejected.map { it.first }.toSet())
+        assertEquals(setOf("title", "bpm", "audio_format", "lm_top_p"), r.rejected.map { it.first }.toSet())
     }
 
     @Test fun engineAppendixRidesOnlyWhenGiven() {
@@ -237,6 +237,25 @@ class ByobTest {
         assertEquals("", r.workspace.gen.duration)
         val keep = Byob.apply(Byob.parse("{\"prompt\": \"new song\"}"), iterating, includeSettings = true)
         assertEquals(iterating.lyrics, keep.workspace.lyrics)
+    }
+
+    @Test fun titleNamesTheSongAndIsRequiredOnANewTrack() {
+        val named = Byob.apply(Byob.parse("{\"title\": \"Neon  Drive\", \"prompt\": \"synthwave\"}"), iterating, includeSettings = false)
+        assertEquals("Neon Drive", named.workspace.title)
+        assertTrue("title" in named.applied)
+        assertTrue(named.rejected.none { it.first == "title" })
+        assertEquals("Neon Drive", named.workspace.toRequest().title)
+        // Missing on a new track: still applied, reported, and the name goes back to the description.
+        val missing = Byob.apply(Byob.parse("{\"prompt\": \"synthwave\"}"), named.workspace, includeSettings = false)
+        assertEquals("", missing.workspace.title)
+        assertEquals("synthwave", missing.workspace.prompt)
+        assertTrue(missing.rejected.any { it.first == "title" })
+        // An edit that leaves the title out keeps it, with nothing to report.
+        val edit = Byob.apply(Byob.parse("{\"bpm\": 120}"), named.workspace, includeSettings = true)
+        assertEquals("Neon Drive", edit.workspace.title)
+        assertTrue(edit.rejected.isEmpty())
+        assertTrue(Byob.prompt(true, named.workspace).contains("\"title\": \"Neon Drive\""))
+        assertTrue(Byob.prompt(false, named.workspace).contains("\"title\": the song's name"))
     }
 
     @Test fun onlyTrainedMetersKeysAndLanguagesPass() {

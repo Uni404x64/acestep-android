@@ -34,6 +34,8 @@ data class LibraryItem(
     val engine: String = "acestep",
     /** Flash: the DiT file the song was rendered with. */
     val flashDit: String = "",
+    /** The name BYOB gave it or the person typed or set with Rename; blank = named from the description. */
+    val songTitle: String = "",
 ) {
     val isFlash: Boolean get() = engine == "acemusic"
     val flashPlan: String get() = flashReplay?.str("plan").orEmpty()
@@ -60,6 +62,7 @@ data class LibraryItem(
             format = request.str("output_format") ?: "mp3",
             uiPrompt = uiPrompt,
             uiTags = uiTags,
+            title = songTitle,
             adapter = request.str("adapter").orEmpty(),
         ) to preset
     }
@@ -99,6 +102,7 @@ data class LibraryItem(
         val hasUi = uiPrompt.isNotBlank() || uiTags.isNotEmpty()
         return current.copy(
             mode = "text2music",
+            title = songTitle,
             prompt = if (hasUi) uiPrompt else caption,
             activeTags = if (hasUi) uiTags else emptyList(),
             lyrics = r.str("lyrics").orEmpty(),
@@ -134,6 +138,20 @@ class LibraryStore(private val dir: () -> File) {
         dest.deleteRecursively()
         if (!item.track.dir.renameTo(dest)) item.track.dir.deleteRecursively()
         _items.value = _items.value.filterNot { it.id == item.id }
+    }
+
+    /** Rename a saved song: meta.json gets the new name; blank goes back to the description. */
+    suspend fun rename(item: LibraryItem, name: String) = withContext(Dispatchers.IO) {
+        val f = File(item.track.dir, "meta.json")
+        val meta = runCatching { Json.parseToJsonElement(f.readText()).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
+        val clean = name.trim().take(80)
+        val title = clean.ifEmpty { item.caption.trim().ifEmpty { "Untitled" }.take(80) }
+        val next = JsonObject(meta + mapOf(
+            "title" to kotlinx.serialization.json.JsonPrimitive(title),
+            "song_title" to kotlinx.serialization.json.JsonPrimitive(clean),
+        ))
+        f.writeText(next.toString())
+        refresh()
     }
 
     suspend fun undoDelete(id: String) = withContext(Dispatchers.IO) {
@@ -176,6 +194,7 @@ class LibraryStore(private val dir: () -> File) {
             flashReplay = replay,
             engine = meta.str("engine") ?: "acestep",
             flashDit = meta.str("flash_dit").orEmpty(),
+            songTitle = meta.str("song_title").orEmpty(),
         )
     }
 }
