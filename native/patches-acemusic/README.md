@@ -26,3 +26,12 @@ submodule (never to acestep.cpp; those live in `../patches/`).
   long CPU decode instead of waiting for it to finish.
 - With `--low-vram` the pipeline logs `[Pipeline] Stage: AudioDecoder` when the
   DiT is done and the decoder takes its place.
+
+## 0004-decoder-npu-add.patch
+
+`src/audio-decoder.h`: a decoder block that only doubles the frequency adds
+the skip through an interleaved view that ggml-hexagon can't add. When the
+decoder's device doesn't support that add, the view is copied first
+(`ggml_cont`), so the block stays on the NPU. CPU, CUDA and Vulkan keep the
+original graph. About 30 more graph tensors at most, well under the 1024 of
+`AUDIO_DECODER_GRAPH_NODES` (the graph is about 500).

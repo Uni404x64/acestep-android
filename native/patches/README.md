@@ -94,3 +94,13 @@ off on SVE / i8mm CPUs, and this build had `GGML_LLAMAFILE` off anyway. With
 tinyBLAS for F32 x F32 matmuls only; quantized and F16 matmuls keep the path
 they used before. Only F32 matmuls change (tinyBLAS, still F32 math), so the
 DiT and LM keep their numerics.
+
+## ggml/0003-hexagon-sin-op.patch
+
+`GGML_OP_SIN` on the Hexagon NPU, for F32 and F16, around the HVX sine that
+ROPE and TIMESTEP_EMBEDDING already use. Flash's audio decoder has 32 SIN ops
+(its snake activations) and was otherwise all on ggml-hexagon, so each one sent
+the activations back to the CPU. It changes the HTP opcode list, so
+`libggml-hexagon.so` and the `libggml-htp-v*.so` skels must come from one
+build: `build-hexagon.sh` applies `patches/ggml/` too, and the Hexagon cache key
+includes them.

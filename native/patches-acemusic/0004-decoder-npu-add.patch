@@ -1,0 +1,56 @@
+SynthKit 404: keep the decoder's interleaved add on the NPU.
+
+A block that only doubles the frequency adds the skip through an interleaved
+view of the conv output. ggml-hexagon has no add for that view (8 nodes), so it
+went to the CPU. When the device can't do it, copy the view first. Same result;
+CPU, CUDA and Vulkan keep the original graph.
+
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index 94e1d39..0cb4208 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -381,6 +381,7 @@ static struct ggml_tensor * audio_decoder_interleave(struct ggml_context * ctx,
+ 
+ // Block forward: [T, F, IC] -> [stride_t*T, stride_f*F, OC]
+ static struct ggml_tensor * audio_decoder_block(struct ggml_context * ctx,
++                                                ggml_backend_dev_t    dev,  // the decoder's device, or NULL
+                                                 AudioDecoderBlock *   b,
+                                                 struct ggml_tensor *  x) {
+     const int64_t T = x->ne[0] * b->stride_t;
+@@ -400,7 +401,14 @@ static struct ggml_tensor * audio_decoder_block(struct ggml_context * ctx,
+         // through a view [T, 2, F/2, C] and writes the interleaved order
+         skip = ggml_interpolate(ctx, skip, T, F, skip->ne[2], 1, GGML_SCALE_MODE_NEAREST);
+         x    = ggml_view_4d(ctx, x, T, 2, F / 2, x->ne[2] / 2, x->nb[1] + x->nb[2], x->nb[1], 2 * x->nb[2], 0);
+-        x    = ggml_add(ctx, x, ggml_reshape_4d(ctx, skip, T, 2, F / 2, skip->ne[2]));
++        skip = ggml_reshape_4d(ctx, skip, T, 2, F / 2, skip->ne[2]);
++        struct ggml_tensor * sum = ggml_add(ctx, x, skip);
++        if (dev && !ggml_backend_dev_supports_op(dev, sum)) {
++            // SynthKit 404: ggml-hexagon has no add over this interleaved view. Copy the view
++            // first, so the block stays on the NPU instead of going through the CPU.
++            sum = ggml_add(ctx, ggml_cont(ctx, x), skip);
++        }
++        x = sum;
+         return ggml_reshape_3d(ctx, x, T, F, x->ne[3]);
+     }
+     if (b->stride_t > 1 || b->stride_f > 1) {
+@@ -429,8 +437,10 @@ static void audio_decoder_build_graph(struct ggml_context * ctx,
+     x                         = ggml_add(ctx, x, skip);
+ 
+     // channel f + bins*c is bin f of 2D channel c: [T, 8192] -> [T, 8, 1024]
++    const ggml_backend_dev_t dev = m->backend ? ggml_backend_get_device(m->backend) : NULL;
++
+     x = ggml_reshape_3d(ctx, x, x->ne[0], m->bins, x->ne[2] / m->bins);
+-    x = audio_decoder_block(ctx, &m->blk[0], x);
++    x = audio_decoder_block(ctx, dev, &m->blk[0], x);
+ 
+     // each side reads its half of the channels and runs the stream blocks
+     const int64_t C = x->ne[2] / AUDIO_DECODER_SIDES;
+@@ -438,7 +448,7 @@ static void audio_decoder_build_graph(struct ggml_context * ctx,
+         struct ggml_tensor * y =
+             ggml_view_3d(ctx, x, x->ne[0], x->ne[1], C, x->nb[1], x->nb[2], (size_t) (side * C) * x->nb[2]);
+         for (int i = 1; i < AUDIO_DECODER_BLOCKS; i++) {
+-            y = audio_decoder_block(ctx, &m->blk[i], y);
++            y = audio_decoder_block(ctx, dev, &m->blk[i], y);
+         }
+         // conv(128->2, k=7), then frequency fastest for the iSTFT: [4*T, bins, 2] -> [bins, 4*T, 2]
+         y              = audio_decoder_conv(ctx, m->c2w, m->c2b, y);

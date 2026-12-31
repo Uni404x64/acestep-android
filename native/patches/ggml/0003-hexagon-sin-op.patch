@@ -1,0 +1,172 @@
+SynthKit 404: GGML_OP_SIN on the Hexagon NPU.
+
+ggml-hexagon had every op of Flash's audio decoder except SIN (32 of them, in
+the snake activations), so each one sent the activations back to the CPU.
+hvx-sin-cos.h already had the kernel, used by ROPE and TIMESTEP_EMBEDDING;
+this adds the op around it, for F32 and F16. htp-ops.h changes the opcode list,
+so libggml-hexagon.so and the libggml-htp-v*.so skels must come from one build.
+
+diff --git a/src/ggml-hexagon/htp-kparams.cpp b/src/ggml-hexagon/htp-kparams.cpp
+index 41ec31b..f526011 100644
+--- a/src/ggml-hexagon/htp-kparams.cpp
++++ b/src/ggml-hexagon/htp-kparams.cpp
+@@ -44,6 +44,7 @@ htp_op_code htp_op_remap(const struct ggml_tensor * t) {
+         case GGML_OP_SQR:             return HTP_OP_SQR;
+         case GGML_OP_SQRT:            return HTP_OP_SQRT;
+         case GGML_OP_LOG:             return HTP_OP_UNARY_LOG;
++        case GGML_OP_SIN:             return HTP_OP_SIN;
+         case GGML_OP_SOFT_MAX:        return HTP_OP_SOFTMAX;
+         case GGML_OP_SSM_CONV:        return HTP_OP_SSM_CONV;
+         case GGML_OP_SSM_SCAN:        return HTP_OP_SSM_SCAN;
+@@ -1861,6 +1862,7 @@ static bool htp_kparams_solve_unary_impl(
+                 case HTP_OP_UNARY_SOFTPLUS:
+                 case HTP_OP_UNARY_TANH:
+                 case HTP_OP_UNARY_LOG:
++                case HTP_OP_SIN:
+                 case HTP_OP_UNARY_ABS:
+                 case HTP_OP_UNARY_RELU:
+                 case HTP_OP_UNARY_STEP:
+diff --git a/src/ggml-hexagon/htp/htp-ops.h b/src/ggml-hexagon/htp/htp-ops.h
+index c709820..e258bf9 100644
+--- a/src/ggml-hexagon/htp/htp-ops.h
++++ b/src/ggml-hexagon/htp/htp-ops.h
+@@ -132,6 +132,7 @@ enum htp_op_code {
+     HTP_OP_TIMESTEP_EMBEDDING,
+     HTP_OP_MUL_MAT_NX_GLU,
+     HTP_OP_MUL_ID,
++    HTP_OP_SIN,
+     HTP_OP_INVALID
+ };
+ 
+diff --git a/src/ggml-hexagon/htp/hvx-sin-cos.h b/src/ggml-hexagon/htp/hvx-sin-cos.h
+index 8648af0..dc35ad7 100644
+--- a/src/ggml-hexagon/htp/hvx-sin-cos.h
++++ b/src/ggml-hexagon/htp/hvx-sin-cos.h
+@@ -75,4 +75,38 @@ static inline HVX_Vector hvx_vec_sin_f32(HVX_Vector x) {
+     return vsin;
+ }
+ 
++static inline void hvx_sin_f32_aa(uint8_t * restrict dst, const uint8_t * restrict src, uint32_t n) {
++    HVX_Vector * restrict vdst       = (HVX_Vector *) dst;
++    const HVX_Vector * restrict vsrc = (const HVX_Vector *) src;
++
++    const uint32_t nvec = n / VLEN_FP32;
++    const uint32_t nloe = n % VLEN_FP32;
++
++    for (uint32_t i = 0; i < nvec; i++) {
++        vdst[i] = hvx_vec_sin_f32(vsrc[i]);
++    }
++    if (nloe) {
++        hvx_vec_store_a((void *) &vdst[nvec], nloe * SIZEOF_FP32, hvx_vec_sin_f32(vsrc[nvec]));
++    }
++}
++
++// f16 is promoted to f32 for the range reduction and narrowed back
++static inline void hvx_sin_f16_aa(uint8_t * restrict dst, const uint8_t * restrict src, uint32_t n) {
++    HVX_Vector * restrict vdst       = (HVX_Vector *) dst;
++    const HVX_Vector * restrict vsrc = (const HVX_Vector *) src;
++
++    const uint32_t nvec = n / VLEN_FP16;
++    const uint32_t nloe = n % VLEN_FP16;
++
++    for (uint32_t i = 0; i < nvec; i++) {
++        HVX_VectorPair p = hvx_vec_f16_to_f32(vsrc[i]);
++        vdst[i] = hvx_vec_f32_to_f16(hvx_vec_sin_f32(Q6_V_lo_W(p)), hvx_vec_sin_f32(Q6_V_hi_W(p)));
++    }
++    if (nloe) {
++        HVX_VectorPair p = hvx_vec_f16_to_f32(vsrc[nvec]);
++        HVX_Vector v     = hvx_vec_f32_to_f16(hvx_vec_sin_f32(Q6_V_lo_W(p)), hvx_vec_sin_f32(Q6_V_hi_W(p)));
++        hvx_vec_store_a((void *) &vdst[nvec], nloe * SIZEOF_FP16, v);
++    }
++}
++
+ #endif /* HVX_SIN_COS_H */
+diff --git a/src/ggml-hexagon/htp/main.c b/src/ggml-hexagon/htp/main.c
+index 34fa373..c2bee72 100644
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -989,6 +989,7 @@ static int execute_op(struct htp_ops_context * octx) {
+         case HTP_OP_UNARY_TANH:
+         case HTP_OP_UNARY_ABS:
+         case HTP_OP_UNARY_LOG:
++        case HTP_OP_SIN:
+         case HTP_OP_UNARY_RELU:
+         case HTP_OP_UNARY_STEP:
+         case HTP_OP_UNARY_CEIL:
+diff --git a/src/ggml-hexagon/htp/unary-ops.c b/src/ggml-hexagon/htp/unary-ops.c
+index 223035f..9d4f71f 100644
+--- a/src/ggml-hexagon/htp/unary-ops.c
++++ b/src/ggml-hexagon/htp/unary-ops.c
+@@ -3033,6 +3033,36 @@ static void log_f32(const void * restrict src,
+     }
+ }
+ 
++static void sin_f16(const void * restrict src,
++                    void * restrict dst,
++                    const uint32_t num_rows,
++                    const uint32_t ne0,
++                    const struct htp_unary_context * uctx) {
++    htp_unary_op_preamble;
++
++    for (uint32_t ir = 0; ir < num_rows; ir++) {
++        const uint8_t * restrict src_local = (const uint8_t *)src + (ir * src0_row_size_aligned);
++        uint8_t * restrict dst_local       = (uint8_t *)dst + (ir * dst_row_size_aligned);
++
++        hvx_sin_f16_aa(dst_local, src_local, ne0);
++    }
++}
++
++static void sin_f32(const void * restrict src,
++                    void * restrict dst,
++                    const uint32_t num_rows,
++                    const uint32_t ne0,
++                    const struct htp_unary_context * uctx) {
++    htp_unary_op_preamble;
++
++    for (uint32_t ir = 0; ir < num_rows; ir++) {
++        const uint8_t * restrict src_local = (const uint8_t *)src + (ir * src0_row_size_aligned);
++        uint8_t * restrict dst_local       = (uint8_t *)dst + (ir * dst_row_size_aligned);
++
++        hvx_sin_f32_aa(dst_local, src_local, ne0);
++    }
++}
++
+ static void tri_apply_tile_f32(const void * restrict src, void * restrict dst,
+                                uint32_t tile_elems, uint32_t col_start, uint32_t i01,
+                                uint32_t ne0, int32_t ttype) {
+@@ -3821,6 +3851,7 @@ static int execute_op_unary(struct htp_ops_context * octx) {
+         case HTP_OP_UNARY_TANH:       op_type = is_f16 ? "tanh-f16"            : "tanh-f32";            break;
+         case HTP_OP_UNARY_ABS:        op_type = is_f16 ? "abs-f16"             : "abs-f32";             break;
+         case HTP_OP_UNARY_LOG:        op_type = is_f16 ? "log-f16"             : "log-f32";             break;
++        case HTP_OP_SIN:              op_type = is_f16 ? "sin-f16"             : "sin-f32";             break;
+         case HTP_OP_UNARY_RELU:       op_type = is_f16 ? "relu-f16"            : "relu-f32";            break;
+         case HTP_OP_UNARY_STEP:       op_type = is_f16 ? "step-f16"            : "step-f32";            break;
+         case HTP_OP_UNARY_CEIL:       op_type = is_f16 ? "ceil-f16"            : "ceil-f32";            break;
+@@ -3997,6 +4028,7 @@ static int execute_op_unary(struct htp_ops_context * octx) {
+             case HTP_OP_UNARY_TANH:       compute_func = (void *) (has_scale_bias ? tanh_scale_bias_f16       : tanh_f16);       break;
+             case HTP_OP_UNARY_ABS:        compute_func = (void *) abs_f16;         break;
+             case HTP_OP_UNARY_LOG:        compute_func = (void *) log_f16;         break;
++            case HTP_OP_SIN:              compute_func = (void *) sin_f16;         break;
+             case HTP_OP_UNARY_RELU:       compute_func = (void *) relu_f16;        break;
+             case HTP_OP_UNARY_STEP:       compute_func = (void *) step_f16;        break;
+             case HTP_OP_UNARY_CEIL:       compute_func = (void *) ceil_f16;        break;
+@@ -4024,6 +4056,7 @@ static int execute_op_unary(struct htp_ops_context * octx) {
+             case HTP_OP_UNARY_TANH:       compute_func = (void *) (has_scale_bias ? tanh_scale_bias_f32       : tanh_f32);       break;
+             case HTP_OP_UNARY_ABS:        compute_func = (void *) abs_f32;         break;
+             case HTP_OP_UNARY_LOG:        compute_func = (void *) log_f32;         break;
++            case HTP_OP_SIN:              compute_func = (void *) sin_f32;         break;
+             case HTP_OP_UNARY_RELU:       compute_func = (void *) relu_f32;        break;
+             case HTP_OP_UNARY_STEP:       compute_func = (void *) step_f32;        break;
+             case HTP_OP_UNARY_CEIL:       compute_func = (void *) ceil_f32;        break;
+diff --git a/src/ggml-hexagon/htp/unary-ops.h b/src/ggml-hexagon/htp/unary-ops.h
+index 0dda17b..f6ee523 100644
+--- a/src/ggml-hexagon/htp/unary-ops.h
++++ b/src/ggml-hexagon/htp/unary-ops.h
+@@ -63,6 +63,7 @@ static inline bool htp_op_is_unary(uint32_t opcode) {
+         case HTP_OP_UNARY_TANH:
+         case HTP_OP_UNARY_ABS:
+         case HTP_OP_UNARY_LOG:
++        case HTP_OP_SIN:
+         case HTP_OP_UNARY_RELU:
+         case HTP_OP_UNARY_STEP:
+         case HTP_OP_UNARY_CEIL:

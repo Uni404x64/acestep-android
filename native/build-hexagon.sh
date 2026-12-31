@@ -39,6 +39,21 @@ echo "[env] NDK=$NDK"
 echo "[env] HEXAGON_SDK_ROOT=$SDK"
 echo "[env] HEXAGON_TOOLS_ROOT=${TOOLS:-<from hexagon_sdk.json>}"
 
+# The same ggml patches build-android.sh applies (native/patches/ggml/).
+shopt -s nullglob
+for p in "$HERE"/patches/ggml/*.patch; do
+  if git -C "$GGML" apply --check "$p" 2>/dev/null; then
+    echo "[patch] applying ggml/$(basename "$p")"
+    git -C "$GGML" apply "$p"
+  elif git -C "$GGML" apply --reverse --check "$p" 2>/dev/null; then
+    echo "[patch] ggml/$(basename "$p") already applied"
+  else
+    echo "[patch] ggml/$(basename "$p") does not apply to this ggml; update it" >&2
+    exit 1
+  fi
+done
+shopt -u nullglob
+
 LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 PAGE_FLAGS="-Wl,-z,max-page-size=16384"
 ARGS=(

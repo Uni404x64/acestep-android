@@ -134,7 +134,7 @@ jobs:
         id: key
         run: |
           ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
-          echo "key=hexagon-${ggml_sha:0:12}-${{ hashFiles('native/build-hexagon.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "key=hexagon-${ggml_sha:0:12}-${{ hashFiles('native/build-hexagon.sh', 'native/patches/ggml/**') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Hexagon build
         id: cache
