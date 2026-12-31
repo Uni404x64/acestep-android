@@ -49,3 +49,11 @@ original graph. About 30 more graph tensors at most, well under the 1024 of
   spectrum and the PCM. NaN or Inf before the decoder fails the job at once.
 - `ACE_NAN_TRACE=1` (Engine debug field) names the first graph node that yields
   NaN or Inf. It runs node by node, so it is slow and fusions are off.
+
+## 0006-op-check.patch
+
+New `src/op-check.h`, hooks in `src/dit.h`, `src/dit-sample.h` and
+`src/audio-decoder.h`: `ACE_OP_CHECK=1` (or `dit`, or `decoder`, in the Engine debug
+field) compares every operation of the first DiT evaluation and of one short decoder
+window with the CPU, each from the same inputs. `[Check]` lines give the worst SNR per
+operation and name every node that is off. Off by default, no effect on the song.

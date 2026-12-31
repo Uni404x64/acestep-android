@@ -1,0 +1,311 @@
+SynthKit 404: ACE_OP_CHECK, compare every operation of the DiT and the decoder with
+the CPU.
+
+ACE_OP_CHECK=1 (or dit, or decoder) runs the first DiT evaluation and one 24-frame
+decoder window node by node. Each node also runs on the CPU from the same inputs, and
+the log gets one [Check] line per operation type with its worst SNR, plus one per node
+below 45 dB (25 dB for a quantized matmul, where the CPU itself is coarse). The song is
+unchanged. Off by default. Fusions are off while it runs.
+
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index 769da70..e1a2bf0 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -24,6 +24,7 @@
+ #include "ggml.h"
+ #include "gguf-weights.h"
+ #include "istft.h"
++#include "op-check.h"
+ #include "tensor-stats.h"
+ #include "timer.h"
+ 
+@@ -39,6 +40,7 @@ static const int AUDIO_DECODER_BLOCKS        = 1 + AUDIO_DECODER_STREAM_BLOCKS;
+ static const int AUDIO_DECODER_SIDES         = 2;
+ static const int AUDIO_DECODER_SAMPLE_RATE   = 48000;
+ static const int AUDIO_DECODER_GRAPH_NODES   = 1024;
++static const int AUDIO_DECODER_CHECK_FRAMES  = 24;  // latent frames ACE_OP_CHECK compares
+ 
+ // Structs
+ struct AudioDecoderBlock {
+@@ -527,6 +529,18 @@ static int audio_decoder_decode(AudioDecoder * m,
+     const int spl     = m->samples_per_latent;
+     const int T_audio = T_latent * spl;
+ 
++    // SynthKit 404: a short window from the middle of the song, operation by operation
++    if (op_check_enabled("decoder")) {
++        const int window = T_latent < AUDIO_DECODER_CHECK_FRAMES ? T_latent : AUDIO_DECODER_CHECK_FRAMES;
++        OpCheck   check;
++        op_check_begin(&check, "decoder", m->cpu_backend, m->sched);
++        const bool ok = audio_decoder_compute(m, latent, window, (T_latent - window) / 2);
++        op_check_end(&check, m->sched);
++        if (!ok) {
++            return -1;
++        }
++    }
++
+     Timer     decode_timer;
+     const int last  = T_latent > m->chunk ? T_latent - m->chunk : 0;
+     int       owned = 0;  // latent frames whose samples are written
+diff --git a/src/dit-sample.h b/src/dit-sample.h
+index 282ccbc..03b038c 100644
+--- a/src/dit-sample.h
++++ b/src/dit-sample.h
+@@ -162,14 +162,15 @@ static bool dit_generate(DiT *           m,
+     // velocity of the state pair at flow time t
+     std::vector<float> value(n);
+     bool               trace = nan_trace_enabled();  // the first evaluation alone
++    bool               check = op_check_enabled("dit");
+     auto predict = [&](const std::vector<float> & x0, const std::vector<float> & eps, double t, float * out) {
+         const float a = (float) (1.0 - t), b = (float) t;
+         for (size_t i = 0; i < real; i++) {
+             value[i] = i < locked ? a * reference[i] + b * noise[i] : a * x0[i] + b * eps[i];
+         }
+         memcpy(value.data() + real, source.data() + real, (n - real) * sizeof(float));
+-        dit_velocity(m, value.data(), b, out, trace);
+-        trace = false;
++        dit_velocity(m, value.data(), b, out, trace, check);
++        trace = check = false;
+     };
+ 
+     std::vector<double> times(steps + 1);
+diff --git a/src/dit.h b/src/dit.h
+index 3df20a5..3e10e51 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -18,6 +18,7 @@
+ #include "ggml.h"
+ #include "gguf-weights.h"
+ #include "langid.h"
++#include "op-check.h"
+ #include "qwen35.h"
+ #include "tensor-stats.h"
+ #include "timer.h"
+@@ -389,7 +390,8 @@ static bool dit_set_window(DiT *           m,
+ }
+ 
+ // One solver evaluation on the window: latent [T, latent] at flow time `time` -> velocity [T, latent]
+-static void dit_velocity(DiT * m, const float * value, float time, float * velocity, bool trace = false) {
++static void dit_velocity(DiT * m, const float * value, float time, float * velocity, bool trace = false,
++                         bool check = false) {
+     // sinusoidal embedding of the time: cosines then sines
+     const int          dim = (int) m->in_t_freq->ne[0], half = dim / 2;
+     std::vector<float> freq(dim);
+@@ -400,7 +402,14 @@ static void dit_velocity(DiT * m, const float * value, float time, float * veloc
+     }
+     ggml_backend_tensor_set(m->in_t_freq, freq.data(), 0, ggml_nbytes(m->in_t_freq));
+     ggml_backend_tensor_set(m->in_value, value, 0, ggml_nbytes(m->in_value));
+-    compute_traced(m->sched, m->graph, "DiT backbone", trace);
++    OpCheck c;
++    if (check) {
++        op_check_begin(&c, "DiT", m->cpu_backend, m->sched);
++        ggml_backend_sched_graph_compute(m->sched, m->graph);
++        op_check_end(&c, m->sched);
++    } else {
++        compute_traced(m->sched, m->graph, "DiT backbone", trace);
++    }
+     ggml_backend_tensor_get(m->graph_velocity, velocity, 0, ggml_nbytes(m->graph_velocity));
+ }
+ 
+diff --git a/src/op-check.h b/src/op-check.h
+new file mode 100644
+index 0000000..7817b49
+--- /dev/null
++++ b/src/op-check.h
+@@ -0,0 +1,197 @@
++#pragma once
++// op-check.h: SynthKit 404, compare every operation of a graph with the CPU.
++//
++// ACE_OP_CHECK=1 (or dit, or decoder): the scheduler computes the graph node by node on its
++// device. Before a node runs its inputs are copied, after it the same operation runs on the
++// CPU from those very inputs, and the two outputs are compared. Errors do not add up from
++// node to node, so a low SNR points at the operation itself. Slow, and fused operations run
++// apart: when every node agrees and the sound does not, try GGML_HEXAGON_OPFUSION=0.
++
++#include "ggml-backend.h"
++#include "ggml.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <string>
++#include <vector>
++
++static bool op_check_enabled(const char * stage) {
++    const char * e = getenv("ACE_OP_CHECK");
++    return e && (strcmp(e, "1") == 0 || strcmp(e, "all") == 0 || strcmp(e, stage) == 0);
++}
++
++struct OpCheck {
++    struct Row {
++        int         count = 0, low = 0, skipped = 0;
++        double      worst = INFINITY;
++        std::string where;
++    };
++
++    const char *                      stage;
++    ggml_backend_t                    cpu;
++    std::vector<std::vector<uint8_t>> input;  // bytes of each source, taken before the node runs
++    std::map<std::string, Row>        rows;   // per operation
++    int                               node = 0, checked = 0, reported = 0;
++};
++
++static bool op_check_skip(const struct ggml_tensor * t) {
++    return t->op == GGML_OP_NONE || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE ||
++           t->op == GGML_OP_TRANSPOSE;
++}
++
++static std::string op_check_shape(const struct ggml_tensor * t) {
++    char s[160];
++    snprintf(s, sizeof(s), "%s[%lld,%lld,%lld,%lld]%s", ggml_type_name(t->type), (long long) t->ne[0],
++             (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], ggml_is_contiguous(t) ? "" : " strided");
++    return s;
++}
++
++static void op_check_values(enum ggml_type type, const uint8_t * data, size_t n, std::vector<float> & out) {
++    out.resize(n);
++    if (type == GGML_TYPE_F16) {
++        ggml_fp16_to_fp32_row((const ggml_fp16_t *) data, out.data(), (int64_t) n);
++    } else {
++        memcpy(out.data(), data, n * sizeof(float));
++    }
++}
++
++// The same operation on the CPU, from the copied inputs, into a contiguous output
++static bool op_check_reference(OpCheck * c, const struct ggml_tensor * t, std::vector<uint8_t> & out) {
++    const size_t            align = 128;
++    struct ggml_init_params p     = { ggml_tensor_overhead() * (GGML_MAX_SRC + 2) + ggml_graph_overhead_custom(16, false),
++                                      NULL, true };
++    struct ggml_context *   ctx   = ggml_init(p);
++    struct ggml_tensor *    ref   = ggml_new_tensor(ctx, t->type, GGML_MAX_DIMS, t->ne);
++    ref->op                       = t->op;
++    memcpy(ref->op_params, t->op_params, sizeof(ref->op_params));
++
++    std::vector<size_t> offset(GGML_MAX_SRC, 0);
++    size_t              size = GGML_PAD(ggml_nbytes(ref), align);
++    for (int i = 0; i < GGML_MAX_SRC; i++) {
++        if (!t->src[i]) {
++            continue;
++        }
++        struct ggml_tensor * s = ggml_new_tensor(ctx, t->src[i]->type, GGML_MAX_DIMS, t->src[i]->ne);
++        memcpy(s->nb, t->src[i]->nb, sizeof(s->nb));
++        ref->src[i] = s;
++        offset[i]   = size;
++        size += GGML_PAD(c->input[i].size(), align);
++    }
++    bool                  ok  = false;
++    ggml_backend_buffer_t buf = ggml_backend_alloc_buffer(c->cpu, size + align);
++    if (buf) {
++        uint8_t * base = (uint8_t *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(buf), align);
++        ggml_backend_tensor_alloc(buf, ref, base);
++        for (int i = 0; i < GGML_MAX_SRC; i++) {
++            if (ref->src[i]) {
++                ggml_backend_tensor_alloc(buf, ref->src[i], base + offset[i]);
++                memcpy(base + offset[i], c->input[i].data(), c->input[i].size());
++            }
++        }
++        struct ggml_cgraph * graph = ggml_new_graph_custom(ctx, 16, false);
++        ggml_build_forward_expand(graph, ref);
++        if (ggml_backend_supports_op(c->cpu, ref) &&
++            ggml_backend_graph_compute(c->cpu, graph) == GGML_STATUS_SUCCESS) {
++            out.assign(base, base + ggml_nbytes(ref));
++            ok = true;
++        }
++        ggml_backend_buffer_free(buf);
++    }
++    ggml_free(ctx);
++    return ok;
++}
++
++static bool op_check_node(struct ggml_tensor * t, bool ask, void * data) {
++    OpCheck * c = (OpCheck *) data;
++    if (ask) {
++        // every node before this one has run: its inputs are final, and it may overwrite them
++        c->input.assign(GGML_MAX_SRC, {});
++        for (int i = 0; i < GGML_MAX_SRC && !op_check_skip(t); i++) {
++            if (t->src[i]) {
++                c->input[i].resize(ggml_nbytes(t->src[i]));
++                ggml_backend_tensor_get(t->src[i], c->input[i].data(), 0, c->input[i].size());
++            }
++        }
++        return true;
++    }
++    c->node++;
++    if (op_check_skip(t)) {
++        return true;
++    }
++    OpCheck::Row &       row = c->rows[ggml_op_desc(t)];
++    std::vector<uint8_t> ref, got(ggml_nbytes(t));
++    row.count++;
++    if ((t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16) || !ggml_is_contiguous(t) ||
++        !op_check_reference(c, t, ref)) {
++        row.skipped++;
++        return true;
++    }
++    ggml_backend_tensor_get(t, got.data(), 0, got.size());
++    std::vector<float> a, b;
++    const size_t       n = (size_t) ggml_nelements(t);
++    op_check_values(t->type, ref.data(), n, a);
++    op_check_values(t->type, got.data(), n, b);
++
++    double signal = 0.0, noise = 0.0, peak = 0.0;
++    size_t peak_at = 0, bad = 0;
++    for (size_t i = 0; i < n; i++) {
++        if (!std::isfinite(a[i]) || !std::isfinite(b[i])) {
++            bad += std::isfinite(a[i]) != std::isfinite(b[i]);
++            continue;
++        }
++        const double d = (double) b[i] - a[i];
++        signal += (double) a[i] * a[i];
++        noise += d * d;
++        if (fabs(d) > peak) {
++            peak    = fabs(d);
++            peak_at = i;
++        }
++    }
++    const double snr = bad ? -INFINITY : noise == 0.0 ? INFINITY : 10.0 * log10(signal / noise);
++    // the CPU rounds the activations of a quantized matmul to 8 bits, so it is a coarse reference
++    const bool   coarse = t->src[0] && ggml_is_quantized(t->src[0]->type);
++    const bool   low    = snr < (coarse ? 25.0 : 45.0);
++    std::string  where  = "node " + std::to_string(c->node) + " " + op_check_shape(t);
++    for (int i = 0; i < 2 && t->src[i]; i++) {
++        where += (i ? " , " : " <- ") + op_check_shape(t->src[i]);
++    }
++    c->checked++;
++    row.low += low;
++    if (snr < row.worst || row.where.empty()) {
++        row.worst = snr;
++        row.where = where;
++    }
++    if (low && c->reported < 24) {
++        c->reported++;
++        const size_t x = peak_at % (size_t) t->ne[0], r = peak_at / (size_t) t->ne[0];
++        const size_t y = r % (size_t) t->ne[1], z = r / (size_t) t->ne[1];
++        fprintf(stderr, "[Check] %s: LOW %s %.1f dB, %s; largest gap at [%zu,%zu,%zu]: CPU %.5g, device %.5g%s\n",
++                c->stage, ggml_op_desc(t), snr, where.c_str(), x, y, z, a[peak_at], b[peak_at],
++                bad ? ", NaN or Inf on one side" : "");
++    }
++    return true;
++}
++
++static void op_check_begin(OpCheck * c, const char * stage, ggml_backend_t cpu, ggml_backend_sched_t sched) {
++    c->stage = stage;
++    c->cpu   = cpu;
++    fprintf(stderr, "[Check] %s: comparing every operation with the CPU, this takes a while\n", stage);
++    ggml_backend_sched_set_eval_callback(sched, op_check_node, c);
++}
++
++static void op_check_end(OpCheck * c, ggml_backend_sched_t sched) {
++    ggml_backend_sched_set_eval_callback(sched, NULL, NULL);
++    int low = 0;
++    for (const auto & r : c->rows) {
++        low += r.second.low;
++        fprintf(stderr, "[Check] %s: %-14s %4d nodes, %d low, %d not compared, worst %.1f dB at %s\n", c->stage,
++                r.first.c_str(), r.second.count, r.second.low, r.second.skipped, r.second.worst,
++                r.second.where.empty() ? "-" : r.second.where.c_str());
++    }
++    fprintf(stderr, "[Check] %s: %d operations compared, %d low%s\n", c->stage, c->checked, low,
++            low ? "" : ": every one agrees with the CPU");
++}
