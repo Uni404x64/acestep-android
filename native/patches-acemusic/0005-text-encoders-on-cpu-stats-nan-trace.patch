@@ -1,0 +1,371 @@
+SynthKit 404: Flash text encoders on the CPU beside the Hexagon NPU, per-stage
+statistics and a NaN tracer.
+
+The hidden states of the lyric encoder exceed the F16 range by design, and
+ggml-hexagon's HMX matmul writes its output in F16 at scale 1. The overflow made
+the lyric condition NaN, then every latent: a silent WAV from the CPU decoder
+(NaN is written as 0) and full-scale noise from the NPU one. The two encoders run
+once per song, so on an HTP device they get their own CPU scheduler and weights.
+
+- ACE_CPU_STAGES=TextEncoder: the same on any device. ACE_NPU_TEXT_ENCODER=1: off.
+- [Stats] min, max, mean, rms, NaN and Inf counts of both encoders, the first DiT
+  step, the latent, the spectrum before the iSTFT and the PCM.
+- NaN or Inf in an encoder, the first step or the latent fails the job.
+- ACE_NAN_TRACE=1: names the first graph node that is not finite. Slow.
+
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index 0cb4208..769da70 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -24,6 +24,7 @@
+ #include "ggml.h"
+ #include "gguf-weights.h"
+ #include "istft.h"
++#include "tensor-stats.h"
+ #include "timer.h"
+ 
+ #include <cstdio>
+@@ -539,7 +540,8 @@ static int audio_decoder_decode(AudioDecoder * m,
+         o0           = s0 == last ? e0 : e0 - m->overlap / 2;
+         n_chunks++;
+     }
+-    int chunk_i = 0;
++    int         chunk_i = 0;
++    TensorStats spectrum_stats, pcm_stats;
+     for (int start = 0; owned < T_latent; start += m->chunk - m->overlap) {
+         if (start > last) {
+             start = last;
+@@ -559,6 +561,7 @@ static int audio_decoder_decode(AudioDecoder * m,
+             m->spectrum[side].resize((size_t) ggml_nelements(m->graph_output[side]));
+             ggml_backend_tensor_get(m->graph_output[side], m->spectrum[side].data(), 0,
+                                     ggml_nbytes(m->graph_output[side]));
++            spectrum_stats.add(m->spectrum[side].data(), m->spectrum[side].size());
+         }
+ 
+         // Layout: [ch0: T_audio floats, ch1: T_audio floats], one iSTFT thread per side
+@@ -579,6 +582,9 @@ static int audio_decoder_decode(AudioDecoder * m,
+ 
+     fprintf(stderr, "[AudioDecoder] Decoded: T_latent=%d -> T_audio=%d (%.2fs @ %d Hz), %.0f ms\n", T_latent, T_audio,
+             (float) T_audio / (float) AUDIO_DECODER_SAMPLE_RATE, AUDIO_DECODER_SAMPLE_RATE, decode_timer.ms());
++    pcm_stats.add(audio_out, (size_t) AUDIO_DECODER_SIDES * T_audio);
++    spectrum_stats.print("spectrum (decoder output, before iSTFT)");
++    pcm_stats.print("PCM", true);
+     return T_audio;
+ }
+ 
+diff --git a/src/dit-sample.h b/src/dit-sample.h
+index 6c36b37..282ccbc 100644
+--- a/src/dit-sample.h
++++ b/src/dit-sample.h
+@@ -161,13 +161,15 @@ static bool dit_generate(DiT *           m,
+ 
+     // velocity of the state pair at flow time t
+     std::vector<float> value(n);
++    bool               trace = nan_trace_enabled();  // the first evaluation alone
+     auto predict = [&](const std::vector<float> & x0, const std::vector<float> & eps, double t, float * out) {
+         const float a = (float) (1.0 - t), b = (float) t;
+         for (size_t i = 0; i < real; i++) {
+             value[i] = i < locked ? a * reference[i] + b * noise[i] : a * x0[i] + b * eps[i];
+         }
+         memcpy(value.data() + real, source.data() + real, (n - real) * sizeof(float));
+-        dit_velocity(m, value.data(), b, out);
++        dit_velocity(m, value.data(), b, out, trace);
++        trace = false;
+     };
+ 
+     std::vector<double> times(steps + 1);
+@@ -192,6 +194,15 @@ static bool dit_generate(DiT *           m,
+         }
+         nodes[0] = time;
+         predict(x0, eps, time, history[0].data());
++        if (index == 0) {
++            TensorStats first;
++            first.add(history[0].data(), real);
++            first.print("DiT first step");
++            if (!first.finite()) {
++                fprintf(stderr, "[DiT] The first step gave NaN or Inf: stopping instead of rendering noise\n");
++                return false;
++            }
++        }
+         for (size_t i = 0; i < n; i++) {
+             state[i] = a * x0[i] + b * eps[i];
+         }
+@@ -237,5 +248,12 @@ static bool dit_generate(DiT *           m,
+     }
+     fprintf(stderr, "[DiT] Generated: T=%d, %d evaluations, %.0f ms\n", T, steps + (sampler == DIT_SAMPLER_AB3 ? 1 : 0),
+             timer.ms());
++    TensorStats stats;
++    stats.add(latent, real);
++    stats.print("latent");
++    if (!stats.finite()) {
++        fprintf(stderr, "[DiT] The latent holds NaN or Inf: stopping instead of decoding noise\n");
++        return false;
++    }
+     return true;
+ }
+diff --git a/src/dit.h b/src/dit.h
+index ec420ee..3df20a5 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -19,6 +19,7 @@
+ #include "gguf-weights.h"
+ #include "langid.h"
+ #include "qwen35.h"
++#include "tensor-stats.h"
+ #include "timer.h"
+ #include "yyjson.h"
+ 
+@@ -55,6 +56,12 @@ struct DiT {
+     ggml_backend_sched_t sched;
+     WeightCtx            wctx;
+ 
++    // SynthKit 404: where the two text encoders run, the DiT's scheduler or a CPU one with
++    // their own weights (see dit_load)
++    bool                 text_cpu;
++    ggml_backend_sched_t text_sched;
++    WeightCtx            text_wctx;
++
+     // Graph cache of one window (avoids rebuild per solver evaluation)
+     struct ggml_context * graph_ctx;
+     std::vector<uint8_t>  graph_buf;                      // backing for graph_ctx
+@@ -119,11 +126,30 @@ static bool dit_load(DiT * m, const char * path) {
+     wctx_init(&m->wctx, (int) gguf_get_n_tensors(gf.gguf));
+     WeightCtx * w = &m->wctx;
+ 
++    // SynthKit 404: the hidden states of the lyric encoder exceed the F16 range by design
++    // (qwen35.h). ggml-hexagon's HMX matmul writes its output in F16, unscaled, so they turn
++    // to Inf there, then to NaN in every latent. The encoders run once per song on a few
++    // hundred tokens: on that NPU they go to the CPU, in F32.
++    // ACE_CPU_STAGES=TextEncoder does it on any device, ACE_NPU_TEXT_ENCODER=1 never does.
++    const char * npu_text = getenv("ACE_NPU_TEXT_ENCODER");
++    const bool   on_htp   = strncmp(ggml_backend_name(bp.backend), "HTP", 3) == 0;
++    m->text_cpu           = backend_lane_for("TextEncoder", BACKEND_LANE_AUDIO) != BACKEND_LANE_AUDIO ||
++                  (on_htp && !(npu_text && *npu_text && strcmp(npu_text, "0") != 0));
++    m->text_sched         = m->sched;
++    WeightCtx * tw        = w;
++    if (m->text_cpu) {
++        const BackendPair cpu = { bp.cpu_backend, bp.cpu_backend, false };
++        m->text_sched         = backend_sched_new(cpu, DIT_GRAPH_NODES);
++        wctx_init(&m->text_wctx, (int) gguf_get_n_tensors(gf.gguf));
++        tw = &m->text_wctx;
++        fprintf(stderr, "[Load] TextEncoder backend: CPU (CPU threads: %d)\n", backend_cpu_n_threads());
++    }
++
+     qwen35_load_tower(&m->backbone, w, gf, "model.transformer.", "model.final_norm.weight");
+-    qwen35_load_tower(&m->prompt, w, gf, "prompt_encoder.transformer.", "prompt_encoder.norm.weight");
+-    qwen35_load_tower(&m->lyric, w, gf, "lyrics_encoder.transformer.", "lyrics_encoder.norm.weight");
++    qwen35_load_tower(&m->prompt, tw, gf, "prompt_encoder.transformer.", "prompt_encoder.norm.weight");
++    qwen35_load_tower(&m->lyric, tw, gf, "lyrics_encoder.transformer.", "lyrics_encoder.norm.weight");
+     for (Qwen35Tower * t : { &m->backbone, &m->prompt, &m->lyric }) {
+-        t->use_flash_attn = bp.has_gpu;
++        t->use_flash_attn = bp.has_gpu && (t == &m->backbone || !m->text_cpu);
+         t->clamp_fp16     = false;
+     }
+ 
+@@ -151,7 +177,8 @@ static bool dit_load(DiT * m, const char * path) {
+     m->null_vocal           = gf_load_tensor_f32(w, gf, "model.vocal_ref_encoder.null_token");
+     m->silence              = (const float *) gf_get_data(gf, "silence_latents");
+     m->silence_rows         = (int) ggml_get_tensor(gf.meta, "silence_latents")->ne[1];
+-    if (!langid_load(&m->langid, gf) || !wctx_alloc(w, m->backend)) {
++    if (!langid_load(&m->langid, gf) || !wctx_alloc(w, m->backend) ||
++        (m->text_cpu && !wctx_alloc(tw, m->cpu_backend))) {
+         exit(1);
+     }
+ 
+@@ -207,7 +234,7 @@ static bool dit_encode_text(DiT *               m,
+     ggml_set_output(y);
+     struct ggml_cgraph * graph = ggml_new_graph_custom(ctx, DIT_GRAPH_NODES, false);
+     ggml_build_forward_expand(graph, y);
+-    if (!ggml_backend_sched_alloc_graph(m->sched, graph)) {
++    if (!ggml_backend_sched_alloc_graph(m->text_sched, graph)) {
+         fprintf(stderr, "[DiT] FATAL: graph alloc failed for %d text tokens\n", n);
+         ggml_free(ctx);
+         return false;
+@@ -230,12 +257,21 @@ static bool dit_encode_text(DiT *               m,
+     ggml_backend_tensor_set(positions, pos.data(), 0, pos.size() * sizeof(int32_t));
+     ggml_backend_tensor_set(mask, causal.data(), 0, causal.size() * sizeof(ggml_fp16_t));
+ 
+-    ggml_backend_sched_graph_compute(m->sched, graph);
++    const char * stage = &t == &m->prompt ? "prompt encoder" : "lyric encoder";
++    compute_traced(m->text_sched, graph, stage, nan_trace_enabled());
+     ggml_backend_tensor_get(y, hidden, 0, (size_t) n * H * sizeof(float));
+     fprintf(stderr, "[DiT] Encoded: %d tokens, %d nodes, %.0f ms\n", n, ggml_graph_n_nodes(graph), timer.ms());
+ 
+-    ggml_backend_sched_reset(m->sched);
++    ggml_backend_sched_reset(m->text_sched);
+     ggml_free(ctx);
++
++    TensorStats stats;
++    stats.add(hidden, (size_t) n * H);
++    stats.print(stage);
++    if (!stats.finite()) {
++        fprintf(stderr, "[DiT] The %s gave NaN or Inf: stopping instead of rendering noise\n", stage);
++        return false;
++    }
+     return true;
+ }
+ 
+@@ -353,7 +389,7 @@ static bool dit_set_window(DiT *           m,
+ }
+ 
+ // One solver evaluation on the window: latent [T, latent] at flow time `time` -> velocity [T, latent]
+-static void dit_velocity(DiT * m, const float * value, float time, float * velocity) {
++static void dit_velocity(DiT * m, const float * value, float time, float * velocity, bool trace = false) {
+     // sinusoidal embedding of the time: cosines then sines
+     const int          dim = (int) m->in_t_freq->ne[0], half = dim / 2;
+     std::vector<float> freq(dim);
+@@ -364,7 +400,7 @@ static void dit_velocity(DiT * m, const float * value, float time, float * veloc
+     }
+     ggml_backend_tensor_set(m->in_t_freq, freq.data(), 0, ggml_nbytes(m->in_t_freq));
+     ggml_backend_tensor_set(m->in_value, value, 0, ggml_nbytes(m->in_value));
+-    ggml_backend_sched_graph_compute(m->sched, m->graph);
++    compute_traced(m->sched, m->graph, "DiT backbone", trace);
+     ggml_backend_tensor_get(m->graph_velocity, velocity, 0, ggml_nbytes(m->graph_velocity));
+ }
+ 
+@@ -373,6 +409,10 @@ static void dit_free(DiT * m) {
+     dit_drop_graph(m);
+     ggml_backend_sched_free(m->sched);
+     wctx_free(&m->wctx);
++    if (m->text_cpu) {
++        ggml_backend_sched_free(m->text_sched);
++        wctx_free(&m->text_wctx);
++    }
+     gf_close(&m->gf);
+     backend_release(backend_lane_for("DiT", BACKEND_LANE_AUDIO));
+ }
+diff --git a/src/tensor-stats.h b/src/tensor-stats.h
+new file mode 100644
+index 0000000..76bb5c1
+--- /dev/null
++++ b/src/tensor-stats.h
+@@ -0,0 +1,129 @@
++#pragma once
++// tensor-stats.h: SynthKit 404, one log line of sanity statistics per render stage,
++// and a tracer that names the first graph node whose output is not finite.
++
++#include "ggml-backend.h"
++#include "ggml.h"
++
++#include <cfloat>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++// Statistics of the finite values, with the NaN and Inf counted apart
++struct TensorStats {
++    size_t n = 0, nan = 0, inf = 0, clipped = 0;  // clipped: finite values beyond [-1, 1]
++    float  lo = FLT_MAX, hi = -FLT_MAX;
++    double sum = 0.0, squares = 0.0;
++
++    void add(const float * x, size_t count) {
++        for (size_t i = 0; i < count; i++) {
++            const float v = x[i];
++            if (std::isnan(v)) {
++                nan++;
++            } else if (std::isinf(v)) {
++                inf++;
++            } else {
++                lo = v < lo ? v : lo;
++                hi = v > hi ? v : hi;
++                sum += v;
++                squares += (double) v * v;
++                clipped += v > 1.0f || v < -1.0f;
++            }
++        }
++        n += count;
++    }
++
++    bool finite() const { return nan == 0 && inf == 0; }
++
++    void print(const char * stage, bool audio = false) const {
++        const size_t good = n - nan - inf;
++        fprintf(stderr, "[Stats] %s: min %.4g max %.4g mean %.4g rms %.4g, nan %zu inf %zu of %zu", stage,
++                good ? lo : 0.0f, good ? hi : 0.0f, good ? sum / (double) good : 0.0,
++                good ? sqrt(squares / (double) good) : 0.0, nan, inf, n);
++        if (audio) {
++            fprintf(stderr, ", clipped %.2f%%", n ? 100.0 * (double) clipped / (double) n : 0.0);
++        }
++        fprintf(stderr, "%s\n", !finite() ? " <-- BROKEN" : good && hi == lo ? " <-- CONSTANT" : "");
++    }
++};
++
++// ACE_NAN_TRACE=1: run a graph node by node and name the first one that yields NaN or Inf.
++// Slow, and fused operations run apart, so it is for diagnosis only.
++struct NanTrace {
++    const char *       stage;
++    int                node = 0;
++    bool               done = false;
++    float              peak = 0.0f;  // largest finite value before the first bad node
++    char               peak_name[GGML_MAX_NAME + 32] = "";
++    std::vector<char>  raw;
++    std::vector<float> values;
++};
++
++static bool nan_trace_enabled(void) {
++    const char * e = getenv("ACE_NAN_TRACE");
++    return e && *e && strcmp(e, "0") != 0;
++}
++
++static bool nan_trace_node(struct ggml_tensor * t, bool ask, void * data) {
++    NanTrace * s = (NanTrace *) data;
++    const bool skip = t->op == GGML_OP_NONE || t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE ||
++                      t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE ||
++                      (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16) || !ggml_is_contiguous(t);
++    if (ask) {
++        return !s->done && !skip;
++    }
++    s->node++;
++    if (s->done || skip) {
++        return true;
++    }
++    const size_t n = (size_t) ggml_nelements(t);
++    s->raw.resize(ggml_nbytes(t));
++    s->values.resize(n);
++    ggml_backend_tensor_get(t, s->raw.data(), 0, s->raw.size());
++    if (t->type == GGML_TYPE_F16) {
++        ggml_fp16_to_fp32_row((const ggml_fp16_t *) s->raw.data(), s->values.data(), (int64_t) n);
++    } else {
++        memcpy(s->values.data(), s->raw.data(), n * sizeof(float));
++    }
++    size_t bad  = 0;
++    float  peak = 0.0f;
++    for (float v : s->values) {
++        if (!std::isfinite(v)) {
++            bad++;
++        } else if (fabsf(v) > peak) {
++            peak = fabsf(v);
++        }
++    }
++    const char * weight = t->src[0] && t->src[0]->op == GGML_OP_NONE ? t->src[0]->name : t->name;
++    if (bad) {
++        s->done = true;
++        fprintf(stderr, "[Trace] %s: first bad output at node %d, %s [%lld, %lld, %lld] %s: %zu of %zu not finite\n",
++                s->stage, s->node, ggml_op_desc(t), (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2],
++                weight, bad, n);
++        fprintf(stderr, "[Trace] %s: largest value before it %.4g (%s), F16 ends at 65504\n", s->stage, s->peak,
++                s->peak_name);
++    } else if (peak > s->peak) {
++        s->peak = peak;
++        snprintf(s->peak_name, sizeof(s->peak_name), "node %d %s %s", s->node, ggml_op_desc(t), weight);
++    }
++    return true;
++}
++
++// Compute a graph, traced when `trace` is set
++static void compute_traced(ggml_backend_sched_t sched, struct ggml_cgraph * graph, const char * stage, bool trace) {
++    if (!trace) {
++        ggml_backend_sched_graph_compute(sched, graph);
++        return;
++    }
++    NanTrace s;
++    s.stage = stage;
++    ggml_backend_sched_set_eval_callback(sched, nan_trace_node, &s);
++    ggml_backend_sched_graph_compute(sched, graph);
++    ggml_backend_sched_set_eval_callback(sched, NULL, NULL);
++    if (!s.done) {
++        fprintf(stderr, "[Trace] %s: every output finite, largest value %.4g (%s)\n", stage, s.peak, s.peak_name);
++    }
++}

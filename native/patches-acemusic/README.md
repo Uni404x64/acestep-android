@@ -35,3 +35,17 @@ decoder's device doesn't support that add, the view is copied first
 (`ggml_cont`), so the block stays on the NPU. CPU, CUDA and Vulkan keep the
 original graph. About 30 more graph tensors at most, well under the 1024 of
 `AUDIO_DECODER_GRAPH_NODES` (the graph is about 500).
+
+## 0005-text-encoders-on-cpu-stats-nan-trace.patch
+
+`src/dit.h`, `src/dit-sample.h`, `src/audio-decoder.h`, new `src/tensor-stats.h`:
+
+- On a Hexagon device the two text encoders run on the CPU. The lyric encoder's
+  hidden states exceed the F16 range by design, and the HMX matmul writes F16
+  output, so they became Inf, then NaN in every latent (silent WAV).
+  `ACE_CPU_STAGES=TextEncoder` does it on any device, `ACE_NPU_TEXT_ENCODER=1`
+  puts them back on the NPU.
+- `[Stats]` lines after each encoder, the first DiT step, the latent, the
+  spectrum and the PCM. NaN or Inf before the decoder fails the job at once.
+- `ACE_NAN_TRACE=1` (Engine debug field) names the first graph node that yields
+  NaN or Inf. It runs node by node, so it is slow and fusions are off.
