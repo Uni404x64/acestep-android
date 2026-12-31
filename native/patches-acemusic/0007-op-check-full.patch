@@ -1,0 +1,290 @@
+SynthKit 404: ACE_OP_CHECK=full, the device against the CPU on whole graphs.
+
+The per-operation check runs node by node on a 24-frame window, so it cannot see what
+a real render adds: fusions, a full tile, and small errors that pile up.
+
+ACE_OP_CHECK=full decodes one whole tile from the middle of the song three ways: as a
+render does it, node by node, and on the CPU (a second copy of the decoder). The log
+gets the SNR of the audio and of five frequency bands, and the song opens with the
+device's tile followed by the CPU's, the same moment twice. It also runs the first DiT
+evaluation both normally and node by node, and compares every DiT operation.
+
+For all modes: the CPU side of a matmul now has its weights in F32, so it is an exact
+reference, and every operation has the same 45 dB bar.
+
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index e1a2bf0..51f8778 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -79,6 +79,8 @@ struct AudioDecoder {
+     struct ggml_cgraph *  graph;
+     struct ggml_tensor *  graph_input;
+     struct ggml_tensor *  graph_output[AUDIO_DECODER_SIDES];  // spectrum [bins, frames, 2] per side
++    std::string           path;                               // SynthKit 404: for the CPU copy ACE_OP_CHECK=full loads
++    bool                  reference;                          // SynthKit 404: this is that copy, on a borrowed backend
+     int                   graph_T;                            // cached T_latent (0 = no cache)
+ 
+     // Scratch buffers (reused across chunks)
+@@ -253,7 +255,7 @@ static void audio_decoder_stage_bias(AudioDecoderStages &  stages,
+ }
+ 
+ // Load model
+-static bool audio_decoder_load(AudioDecoder * m, const char * path) {
++static bool audio_decoder_load(AudioDecoder * m, const char * path, ggml_backend_t reference = NULL) {
+     GGUFModel gf = {};
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[AudioDecoder] FATAL: cannot load %s\n", path);
+@@ -309,7 +311,10 @@ static bool audio_decoder_load(AudioDecoder * m, const char * path) {
+     for (AudioDecoderStage & s : stages) {
+         *s.slot = ggml_new_tensor(m->weight_ctx, s.type, 4, s.ne);
+     }
+-    BackendPair bp = backend_init("AudioDecoder", BACKEND_LANE_AUDIO);
++    m->path        = path;
++    m->reference   = reference != NULL;
++    BackendPair bp = reference ? BackendPair{ reference, reference, false } :
++                                 backend_init("AudioDecoder", BACKEND_LANE_AUDIO);
+     m->backend     = bp.backend;
+     m->cpu_backend = bp.cpu_backend;
+     m->sched       = backend_sched_new(bp, AUDIO_DECODER_GRAPH_NODES);
+@@ -516,6 +521,83 @@ static bool audio_decoder_compute(AudioDecoder * m,
+     return true;
+ }
+ 
++static void audio_decoder_free(AudioDecoder * m);
++
++// SynthKit 404: ACE_OP_CHECK=full. One whole tile from the middle of the song, as a render
++// decodes it, against the same tile on the CPU. The song then opens with the two of them, the
++// device's first and the CPU's second, to compare by ear.
++static bool audio_decoder_check_tile(AudioDecoder * m, const float * latent, int T_latent, std::vector<float> clip[2]) {
++    const int    T = T_latent < m->chunk ? T_latent : m->chunk, start = (T_latent - T) / 2;
++    const int    n = T * m->samples_per_latent;
++    AudioDecoder cpu = {};
++    if (!audio_decoder_load(&cpu, m->path.c_str(), m->cpu_backend)) {
++        return false;
++    }
++    fprintf(stderr, "[Check] decoder: one %d-frame tile on the device and on the CPU, this takes a while\n", T);
++
++    enum { WHOLE, APART, CPU, RUNS };
++    std::vector<float> spectrum[RUNS][AUDIO_DECODER_SIDES], pcm[RUNS];
++    for (int run = 0; run < RUNS; run++) {
++        AudioDecoder * d = run == CPU ? &cpu : m;
++        Timer          timer;
++        if (run == APART) {
++            ggml_backend_sched_set_eval_callback(d->sched, op_check_apart, NULL);
++        }
++        const bool ok = audio_decoder_compute(d, latent, T, start);
++        if (run == APART) {
++            ggml_backend_sched_set_eval_callback(d->sched, NULL, NULL);
++        }
++        if (!ok) {
++            audio_decoder_free(&cpu);
++            return false;
++        }
++        pcm[run].resize((size_t) AUDIO_DECODER_SIDES * n);
++        for (int side = 0; side < AUDIO_DECODER_SIDES; side++) {
++            struct ggml_tensor * y = d->graph_output[side];
++            spectrum[run][side].resize((size_t) ggml_nelements(y));
++            ggml_backend_tensor_get(y, spectrum[run][side].data(), 0, ggml_nbytes(y));
++            istft_run(d->istft, spectrum[run][side].data(), 0, n, pcm[run].data() + (size_t) side * n);
++        }
++        fprintf(stderr, "[Check] decoder: tile %s, %.0f ms\n",
++                run == WHOLE ? "as a render runs it" : run == APART ? "with every operation apart" : "on the CPU",
++                timer.ms());
++    }
++
++    // spectrum [bins, frames, 2]: the error per frequency band, noise can hide under the bass
++    const int  bins   = m->istft.fft_size / 2;
++    const int  hz[]   = { 0, 500, 2000, 6000, 12000, AUDIO_DECODER_SAMPLE_RATE / 2 };
++    const char * name[] = { "render against CPU", "operations apart against CPU", "render against operations apart" };
++    const int  pair[][2] = { { CPU, WHOLE }, { CPU, APART }, { APART, WHOLE } };
++    for (int p = 0; p < 3; p++) {
++        const int a = pair[p][0], b = pair[p][1];
++        fprintf(stderr, "[Check] decoder: %s: audio %.1f dB, by band", name[p],
++                op_check_snr(pcm[a].data(), pcm[b].data(), pcm[a].size()));
++        for (int band = 0; band + 1 < (int) (sizeof(hz) / sizeof(hz[0])); band++) {
++            const int lo = (int) ((int64_t) hz[band] * m->istft.fft_size / AUDIO_DECODER_SAMPLE_RATE);
++            const int hi = (int) ((int64_t) hz[band + 1] * m->istft.fft_size / AUDIO_DECODER_SAMPLE_RATE);
++            double    signal = 0.0, noise = 0.0;
++            for (int side = 0; side < AUDIO_DECODER_SIDES; side++) {
++                const std::vector<float> &x = spectrum[a][side], &y = spectrum[b][side];
++                for (size_t row = 0; row < x.size() / (size_t) bins; row++) {
++                    for (int k = lo; k < hi && k < bins; k++) {
++                        const size_t i = row * (size_t) bins + (size_t) k;
++                        const double e = (double) y[i] - x[i];
++                        signal += (double) x[i] * x[i];
++                        noise += e * e;
++                    }
++                }
++            }
++            fprintf(stderr, "%s %d-%d Hz %.1f", band ? "," : "", hz[band], hz[band + 1],
++                    noise == 0.0 ? INFINITY : 10.0 * log10(signal / noise));
++        }
++        fprintf(stderr, "\n");
++    }
++    clip[0] = std::move(pcm[WHOLE]);
++    clip[1] = std::move(pcm[CPU]);
++    audio_decoder_free(&cpu);
++    return true;
++}
++
+ // Decode API: latent [T_latent, 128] -> audio [2, T_audio] flat.
+ // Chunks of `chunk` latent frames overlap by `overlap`. A chunk owns its samples
+ // up to the middle of the overlap with the next one, and the last chunk is
+@@ -541,6 +623,11 @@ static int audio_decoder_decode(AudioDecoder * m,
+         }
+     }
+ 
++    std::vector<float> check_clip[2];
++    if (op_check_full() && !audio_decoder_check_tile(m, latent, T_latent, check_clip)) {
++        return -1;
++    }
++
+     Timer     decode_timer;
+     const int last  = T_latent > m->chunk ? T_latent - m->chunk : 0;
+     int       owned = 0;  // latent frames whose samples are written
+@@ -596,6 +683,19 @@ static int audio_decoder_decode(AudioDecoder * m,
+ 
+     fprintf(stderr, "[AudioDecoder] Decoded: T_latent=%d -> T_audio=%d (%.2fs @ %d Hz), %.0f ms\n", T_latent, T_audio,
+             (float) T_audio / (float) AUDIO_DECODER_SAMPLE_RATE, AUDIO_DECODER_SAMPLE_RATE, decode_timer.ms());
++    if (!check_clip[0].empty() && 2 * check_clip[0].size() <= (size_t) AUDIO_DECODER_SIDES * T_audio) {
++        const size_t n = check_clip[0].size() / AUDIO_DECODER_SIDES, gap = AUDIO_DECODER_SAMPLE_RATE / 4;
++        for (int c = 0; c < 2; c++) {
++            for (int side = 0; side < AUDIO_DECODER_SIDES; side++) {
++                float * out = audio_out + (size_t) side * T_audio + (size_t) c * n;
++                memcpy(out, check_clip[c].data() + (size_t) side * n, n * sizeof(float));
++                memset(out + n - gap, 0, gap * sizeof(float));
++            }
++        }
++        const double s = (double) n / AUDIO_DECODER_SAMPLE_RATE;
++        fprintf(stderr, "[Check] decoder: the song opens with the same moment twice: 0.0 to %.1f s from the device, "
++                        "%.1f to %.1f s from the CPU\n", s, s, 2 * s);
++    }
+     pcm_stats.add(audio_out, (size_t) AUDIO_DECODER_SIDES * T_audio);
+     spectrum_stats.print("spectrum (decoder output, before iSTFT)");
+     pcm_stats.print("PCM", true);
+@@ -617,6 +717,8 @@ static void audio_decoder_free(AudioDecoder * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(backend_lane_for("AudioDecoder", BACKEND_LANE_AUDIO));
++    if (!m->reference) {
++        backend_release(backend_lane_for("AudioDecoder", BACKEND_LANE_AUDIO));
++    }
+     *m = {};
+ }
+diff --git a/src/dit-sample.h b/src/dit-sample.h
+index 03b038c..c6dd324 100644
+--- a/src/dit-sample.h
++++ b/src/dit-sample.h
+@@ -162,7 +162,7 @@ static bool dit_generate(DiT *           m,
+     // velocity of the state pair at flow time t
+     std::vector<float> value(n);
+     bool               trace = nan_trace_enabled();  // the first evaluation alone
+-    bool               check = op_check_enabled("dit");
++    bool               check = op_check_enabled("dit") || op_check_full();
+     auto predict = [&](const std::vector<float> & x0, const std::vector<float> & eps, double t, float * out) {
+         const float a = (float) (1.0 - t), b = (float) t;
+         for (size_t i = 0; i < real; i++) {
+diff --git a/src/dit.h b/src/dit.h
+index 3e10e51..1c2aa2e 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -400,13 +400,24 @@ static void dit_velocity(DiT * m, const float * value, float time, float * veloc
+         freq[i]         = cosf(arg);
+         freq[half + i]  = sinf(arg);
+     }
+-    ggml_backend_tensor_set(m->in_t_freq, freq.data(), 0, ggml_nbytes(m->in_t_freq));
+-    ggml_backend_tensor_set(m->in_value, value, 0, ggml_nbytes(m->in_value));
++    auto set_inputs = [&]() {
++        ggml_backend_tensor_set(m->in_t_freq, freq.data(), 0, ggml_nbytes(m->in_t_freq));
++        ggml_backend_tensor_set(m->in_value, value, 0, ggml_nbytes(m->in_value));
++    };
++    set_inputs();
+     OpCheck c;
+     if (check) {
++        // the evaluation as a render runs it, then the checked one: nodes apart, fusions off
++        std::vector<float> whole((size_t) ggml_nelements(m->graph_velocity)), apart(whole.size());
++        ggml_backend_sched_graph_compute(m->sched, m->graph);
++        ggml_backend_tensor_get(m->graph_velocity, whole.data(), 0, ggml_nbytes(m->graph_velocity));
++        set_inputs();
+         op_check_begin(&c, "DiT", m->cpu_backend, m->sched);
+         ggml_backend_sched_graph_compute(m->sched, m->graph);
+         op_check_end(&c, m->sched);
++        ggml_backend_tensor_get(m->graph_velocity, apart.data(), 0, ggml_nbytes(m->graph_velocity));
++        fprintf(stderr, "[Check] DiT: a normal evaluation against one with every operation apart: %.1f dB\n",
++                op_check_snr(apart.data(), whole.data(), whole.size()));
+     } else {
+         compute_traced(m->sched, m->graph, "DiT backbone", trace);
+     }
+diff --git a/src/op-check.h b/src/op-check.h
+index 7817b49..b615c88 100644
+--- a/src/op-check.h
++++ b/src/op-check.h
+@@ -19,11 +19,32 @@
+ #include <string>
+ #include <vector>
+ 
++static bool op_check_full(void) {
++    const char * e = getenv("ACE_OP_CHECK");
++    return e && strcmp(e, "full") == 0;
++}
++
+ static bool op_check_enabled(const char * stage) {
+     const char * e = getenv("ACE_OP_CHECK");
+     return e && (strcmp(e, "1") == 0 || strcmp(e, "all") == 0 || strcmp(e, stage) == 0);
+ }
+ 
++// Every node on its own, nothing compared: the device finishes each one before the next
++static bool op_check_apart(struct ggml_tensor *, bool, void *) {
++    return true;
++}
++
++// 10 log10 of the energy of a over that of a - b
++static double op_check_snr(const float * a, const float * b, size_t n) {
++    double signal = 0.0, noise = 0.0;
++    for (size_t i = 0; i < n; i++) {
++        const double d = (double) b[i] - a[i];
++        signal += (double) a[i] * a[i];
++        noise += d * d;
++    }
++    return noise == 0.0 ? INFINITY : 10.0 * log10(signal / noise);
++}
++
+ struct OpCheck {
+     struct Row {
+         int         count = 0, low = 0, skipped = 0;
+@@ -75,8 +96,21 @@ static bool op_check_reference(OpCheck * c, const struct ggml_tensor * t, std::v
+         if (!t->src[i]) {
+             continue;
+         }
+-        struct ggml_tensor * s = ggml_new_tensor(ctx, t->src[i]->type, GGML_MAX_DIMS, t->src[i]->ne);
+-        memcpy(s->nb, t->src[i]->nb, sizeof(s->nb));
++        // The CPU rounds the activations of a quantized, BF16 or F16 matmul to the type it
++        // multiplies in. With the weights in F32 it is an exact reference.
++        const struct ggml_type_traits * traits = ggml_get_type_traits(t->src[i]->type);
++        const bool exact = i == 0 && t->op == GGML_OP_MUL_MAT && t->src[i]->type != GGML_TYPE_F32 &&
++                           traits->to_float && ggml_is_contiguous(t->src[i]);
++        struct ggml_tensor * s =
++            ggml_new_tensor(ctx, exact ? GGML_TYPE_F32 : t->src[i]->type, GGML_MAX_DIMS, t->src[i]->ne);
++        if (exact) {
++            const int64_t        n = ggml_nelements(t->src[i]);
++            std::vector<uint8_t> values((size_t) n * sizeof(float));
++            traits->to_float(c->input[i].data(), (float *) values.data(), n);
++            c->input[i].swap(values);
++        } else {
++            memcpy(s->nb, t->src[i]->nb, sizeof(s->nb));
++        }
+         ref->src[i] = s;
+         offset[i]   = size;
+         size += GGML_PAD(c->input[i].size(), align);
+@@ -152,9 +186,7 @@ static bool op_check_node(struct ggml_tensor * t, bool ask, void * data) {
+         }
+     }
+     const double snr = bad ? -INFINITY : noise == 0.0 ? INFINITY : 10.0 * log10(signal / noise);
+-    // the CPU rounds the activations of a quantized matmul to 8 bits, so it is a coarse reference
+-    const bool   coarse = t->src[0] && ggml_is_quantized(t->src[0]->type);
+-    const bool   low    = snr < (coarse ? 25.0 : 45.0);
++    const bool   low = snr < 45.0;
+     std::string  where  = "node " + std::to_string(c->node) + " " + op_check_shape(t);
+     for (int i = 0; i < 2 && t->src[i]; i++) {
+         where += (i ? " , " : " <- ") + op_check_shape(t->src[i]);

@@ -57,3 +57,12 @@ New `src/op-check.h`, hooks in `src/dit.h`, `src/dit-sample.h` and
 field) compares every operation of the first DiT evaluation and of one short decoder
 window with the CPU, each from the same inputs. `[Check]` lines give the worst SNR per
 operation and name every node that is off. Off by default, no effect on the song.
+
+## 0007-op-check-full.patch
+
+`ACE_OP_CHECK=full` (Engine debug field) decodes one whole tile as a render does, node by
+node, and on the CPU, then logs the SNR of the audio and of five frequency bands. **The
+song opens with that tile twice**, the device's first and the CPU's second, so it is for
+debugging only. It also compares the first DiT evaluation, normal against node by node.
+Adds about a minute of CPU time and a second copy of the decoder in memory. For every
+mode, matmuls are now compared with F32 weights on the CPU and a 45 dB bar.
