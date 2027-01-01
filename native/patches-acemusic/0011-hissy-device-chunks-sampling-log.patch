@@ -1,0 +1,105 @@
+SynthKit 404: shorter de-hiss on the device, and the sampling in the log.
+
+The Hissyfilter ran 200 chunks of 3 s, 0.99 s each, on the S25's NPU for a 202 s
+song: each chunk shares 2 s with its neighbours, so it moved on by 1 s. The device
+now runs 8 s chunks (a 6 s step, about 900 MB, 2.2x less work for the same output)
+and tries 3 s chunks again before the CPU when those fail. The first three nodes a
+device graph leaves on the CPU are named in the log. Each job logs the sampling of
+its language model stages ([Sampling] plan / abc / music: temperature, top_k,
+top_p, repetition_penalty, penalty_window), or that its music codes came with the
+request and the model does not run.
+
+diff --git a/src/hissyfilter.h b/src/hissyfilter.h
+index ea320ec..6b37395 100644
+--- a/src/hissyfilter.h
++++ b/src/hissyfilter.h
+@@ -32,11 +32,14 @@
+ #include <thread>
+ #include <vector>
+ 
+-// Seconds of audio per graph run: about 350 MB of activations at 3 s. Each chunk also carries 2 s it
+-// shares with its neighbours, so a 3 s chunk moves on by 1 s and a 6 s chunk by 4 s: on the CPU the
+-// longer chunk does half the work for the same output (the network sees 0.64 s each side, the
+-// overlap keeps 0.75 s). ACE_HISSYFILTER_CHUNK=<seconds> sets both.
+-static const float HISSY_CHUNK_SECONDS     = 3.0f;
++// Seconds of audio per graph run: about 115 MB of activations per second. Each chunk also carries
++// 2 s it shares with its neighbours, so a 3 s chunk moves on by 1 s, a 6 s chunk by 4 s and an 8 s
++// chunk by 6 s: longer chunks do less work for the same output (the network sees 0.64 s each
++// side, the overlap keeps 0.75 s). SynthKit 404: a 3 s chunk took 0.99 s on the S25's NPU, 200 of
++// them for a 202 s song, so the device now runs 8 s chunks (about 900 MB, 2.2x less work) and goes
++// back to 3 s when those fail; the CPU runs 6 s. ACE_HISSYFILTER_CHUNK=<seconds> (3 to 60) sets both.
++static const float HISSY_CHUNK_SECONDS     = 8.0f;
++static const float HISSY_SMALL_CHUNK_SECONDS = 3.0f;
+ static const float HISSY_CPU_CHUNK_SECONDS = 6.0f;
+ 
+ static float hissy_chunk_seconds(bool device) {
+@@ -590,6 +593,9 @@ static bool hissy_build(Hissyfilter * h, int frames, HissyReport & report, std::
+             continue;
+         }
+         cpu_nodes++;
++        if (cpu_nodes <= 3) {
++            fprintf(stderr, "[Hissyfilter] node on the CPU: %s (%s)\n", ggml_op_desc(node), node->name);
++        }
+         if (node->op == GGML_OP_CONV_2D || node->op == GGML_OP_NORM ||
+             (node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_GELU_ERF)) {
+             if (cpu_core == 0) {
+@@ -752,7 +758,7 @@ static bool hissy_apply(Hissyfilter * h, const float * planar, int n, float stre
+ // One attempt on one lane, at the model's rate
+ static bool hissy_try(const HissyWeights & w, BackendLane lane, const float * planar, int n, float strength,
+                       std::vector<float> & out, HissyReport & report, std::string & err, bool (*cancelled)(void *),
+-                      void * cancel_data) {
++                      void * cancel_data, float chunk_seconds = 0.0f) {
+     Hissyfilter h;
+     bool        ok = hissy_load(&h, w, lane, err);
+     report.backend = h.backends.backend ? ggml_backend_name(h.backends.backend) : "none";
+@@ -760,7 +766,7 @@ static bool hissy_try(const HissyWeights & w, BackendLane lane, const float * pl
+     const bool device = h.backends.backend && h.backends.backend != h.backends.cpu_backend;
+     if (ok) {
+         out.assign(2 * (size_t) n, 0.0f);
+-        report.chunk_seconds = hissy_chunk_seconds(device);
++        report.chunk_seconds = chunk_seconds > 0.0f ? chunk_seconds : hissy_chunk_seconds(device);
+         ok = hissy_apply(&h, planar, n, strength, report.chunk_seconds, out.data(), report, err, cancelled,
+                          cancel_data);
+     }
+@@ -809,6 +815,14 @@ static bool hissy_run(const char * weights_path, float * planar, int n, int samp
+     bool               ok = false;
+     if (!hissy_force_cpu()) {
+         ok = hissy_try(w, BACKEND_LANE_AUDIO, src, len, strength, filtered, report, err, cancelled, cancel_data);
++        // SynthKit 404: a long chunk the device could not take, once more in short ones before the CPU
++        if (!ok && report.backend != "CPU" && err != "cancelled" && report.chunk_seconds > HISSY_SMALL_CHUNK_SECONDS) {
++            fprintf(stderr, "[Hissyfilter] %s failed on %.0f s chunks (%s), trying %.0f s\n", report.backend.c_str(),
++                    (double) report.chunk_seconds, err.c_str(), (double) HISSY_SMALL_CHUNK_SECONDS);
++            err.clear();
++            ok = hissy_try(w, BACKEND_LANE_AUDIO, src, len, strength, filtered, report, err, cancelled, cancel_data,
++                           HISSY_SMALL_CHUNK_SECONDS);
++        }
+         if (!ok && report.backend != "CPU" && err != "cancelled") {
+             report.fallback = err;
+             fprintf(stderr, "[Hissyfilter] %s failed (%s), running on the CPU\n", report.backend.c_str(),
+diff --git a/src/pipeline.h b/src/pipeline.h
+index b3b1c92..69ce0d9 100644
+--- a/src/pipeline.h
++++ b/src/pipeline.h
+@@ -701,6 +701,22 @@ static bool pipeline_generate(AcePipeline *          p,
+     if (!pipeline_validate(p, r, &sampler, &steps)) {
+         return false;
+     }
++    // SynthKit 404: the sampling that runs, so a log says what the language model drew with
++    if (r.music_tokens.empty()) {
++        auto line = [](const char * stage, const LMSampling & s) {
++            fprintf(stderr, "[Sampling] %s: temperature %.2f, top_k %d, top_p %.2f, repetition_penalty %.3f, penalty_window %d\n",
++                    stage, (double) s.temperature, s.top_k, (double) s.top_p, (double) s.penalty, s.window);
++        };
++        line("plan", r.plan_sampling);
++        if (r.abc) {
++            line("abc", r.abc_sampling);
++        }
++        if (r.music) {
++            line("music", r.music_sampling);
++        }
++    } else {
++        fprintf(stderr, "[Sampling] none: the request brings its music codes, the language model does not run\n");
++    }
+     LMJob job;
+     if (!pipeline_job(r, &job)) {
+         return false;

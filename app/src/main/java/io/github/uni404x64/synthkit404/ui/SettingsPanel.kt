@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
 import io.github.uni404x64.synthkit404.data.GenSettings
+import io.github.uni404x64.synthkit404.engine.FlashEngine
 import io.github.uni404x64.synthkit404.data.KeyScale
 import io.github.uni404x64.synthkit404.data.KeyScale.METERS
 import io.github.uni404x64.synthkit404.data.KeyScale.ROOTS
@@ -109,7 +110,10 @@ private fun TuneScreen() {
                 Modifier.defaultMinSize(minHeight = 44.dp).clip(RoundedCornerShape(10.dp))
                     .clickable {
                         app.workspace.updateGen { GenSettings() }
-                        if (flashOn) app.settings.update { it.copy(flashSteps = 0) }
+                        if (flashOn) app.settings.update {
+                            it.copy(flashSteps = 0, flashTemperature = 0f, flashTopK = 0, flashTopP = 0f, flashPenalty = 0f,
+                                flashWindow = -1, flashReuseCodes = false)
+                        }
                     }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) { Text("Reset to Auto", color = p.accent, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
@@ -143,7 +147,7 @@ private fun TuneScreen() {
         // Everything else: rows that open their controls.
         val adapterLabel = ws.adapter.ifBlank { "None" }.removeSuffix(".safetensors")
         val seedLabel = if (g.seed.trim() == "-1" || g.seed.isBlank()) "Random" else g.seed.trim()
-        val knobsCustom = if (flashOn) es.flashSteps > 0 else g.steps.isNotBlank() || g.shift.isNotBlank() || g.guidance.isNotBlank() ||
+        val knobsCustom = if (flashOn) es.flashSteps > 0 || FlashEngine.musicSampling(es) != null else g.steps.isNotBlank() || g.shift.isNotBlank() || g.guidance.isNotBlank() ||
             g.lmTopK.isNotBlank() || g != g.copy(lmTemperature = "0.85", lmCfg = "2.0", lmTopP = "0.9")
         GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
             NavRow("Key and time signature",
@@ -159,6 +163,21 @@ private fun TuneScreen() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 NavRow("Seed", seedLabel, Modifier.weight(1f)) { sheet = TuneSheet.SEED }
                 NavRow("File", if (g.format == "mp3") "MP3" else "WAV", Modifier.weight(1f)) { sheet = TuneSheet.FILE }
+            }
+            if (flashOn) {
+                RowDivider()
+                Row(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable { app.settings.update { it.copy(flashReuseCodes = !it.flashReuseCodes) } }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Reuse the last song's music", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Hint("Skips the LM: renders the newest Flash song's codes, plan and seeds again, so only the engine side changes. For A/B tests.")
+                    }
+                    Switch(checked = es.flashReuseCodes, onCheckedChange = { v -> app.settings.update { it.copy(flashReuseCodes = v) } })
+                }
             }
             if (!flashOn) {
                 RowDivider()
@@ -177,7 +196,7 @@ private fun TuneScreen() {
             }
             RowDivider()
             NavRow("Nerd knobs", if (knobsCustom) "Custom" else "Auto",
-                detail = if (flashOn) "Flash steps" else "Steps, shift, guidance, creativity, Top-P, Top-K") { sheet = TuneSheet.KNOBS }
+                detail = if (flashOn) "Flash steps, LM temperature, Top-P, Top-K, repetition penalty" else "Steps, shift, guidance, creativity, Top-P, Top-K") { sheet = TuneSheet.KNOBS }
         }
         Hint("Reset to Auto changes only this tab: your description, lyrics and tags stay. Changes apply to the next song.")
         Spacer(Modifier.height(8.dp))
@@ -260,6 +279,32 @@ private fun TuneScreen() {
                         app.settings.update { it.copy(flashSteps = v.roundToInt().coerceIn(1, 50)) }
                     }
                     Hint("Auto leaves it to the Flash engine. ACE-Step keeps its own steps.")
+
+                    Label("Music codes (Flash LM)")
+                    if (es.flashReuseCodes) Warn("Reuse the last song's music is on, so the LM doesn't run and these do nothing right now.")
+                    fun setFlash(block: (io.github.uni404x64.synthkit404.data.EngineSettings) -> io.github.uni404x64.synthkit404.data.EngineSettings) =
+                        app.settings.update(block)
+                    val ft = es.flashTemperature.takeIf { it > 0f }
+                    AutoSliderRow("Creativity (temperature)", ft?.let { f2(it) } ?: "Auto (${f2(FlashEngine.MUSIC_TEMPERATURE)})",
+                        ft ?: FlashEngine.MUSIC_TEMPERATURE, 0.05f..2f, 0.05f, isAuto = ft == null,
+                        onAuto = { setFlash { it.copy(flashTemperature = 0f) } }) { v -> setFlash { it.copy(flashTemperature = v) } }
+                    val fp = es.flashTopP.takeIf { it > 0f }
+                    AutoSliderRow("Top-P", fp?.let { f2(it) } ?: "Auto (${f2(FlashEngine.MUSIC_TOP_P)})",
+                        fp ?: FlashEngine.MUSIC_TOP_P, 0.5f..1f, 0.01f, isAuto = fp == null,
+                        onAuto = { setFlash { it.copy(flashTopP = 0f) } }) { v -> setFlash { it.copy(flashTopP = v) } }
+                    val fk = es.flashTopK.takeIf { it > 0 }
+                    AutoSliderRow("Top-K", fk?.toString() ?: "Auto (${FlashEngine.MUSIC_TOP_K})",
+                        (fk ?: FlashEngine.MUSIC_TOP_K).toFloat(), 1f..500f, 1f, isAuto = fk == null,
+                        onAuto = { setFlash { it.copy(flashTopK = 0) } }) { v -> setFlash { it.copy(flashTopK = v.roundToInt()) } }
+                    val fr = es.flashPenalty.takeIf { it > 0f }
+                    AutoSliderRow("Repetition penalty", fr?.let { "%.2f".format(it) } ?: "Auto (${"%.2f".format(FlashEngine.MUSIC_PENALTY)})",
+                        fr ?: FlashEngine.MUSIC_PENALTY, 1f..2f, 0.01f, isAuto = fr == null,
+                        onAuto = { setFlash { it.copy(flashPenalty = 0f) } }) { v -> setFlash { it.copy(flashPenalty = v) } }
+                    val fw = es.flashWindow.takeIf { it >= 0 }
+                    AutoSliderRow("Penalty window (tokens)", fw?.toString() ?: "Auto (${FlashEngine.MUSIC_WINDOW})",
+                        (fw ?: FlashEngine.MUSIC_WINDOW).toFloat(), 0f..100f, 1f, isAuto = fw == null,
+                        onAuto = { setFlash { it.copy(flashWindow = -1) } }) { v -> setFlash { it.copy(flashWindow = v.roundToInt()) } }
+                    Hint("For the 25 music codes a second the LM writes. Higher temperature or Top-P = more varied, higher penalty = less repetition. The plan stage keeps the release recipe. The log's [Sampling] lines show what ran.")
                 } else {
                     Hint("Sound model: " + (if (dit.isBlank()) "first DiT found" else dit.removeSuffix(".gguf") + if (turbo) " (turbo)" else ""))
                     val steps = g.steps.trim().toFloatOrNull()?.takeIf { it > 0f }

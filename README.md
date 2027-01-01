@@ -31,9 +31,11 @@ On a PC? The [ACE-Step Installer](https://github.com/Uni404x64/ACE-Step-Installe
 
 ## Add a model
 
-Go to Settings → Engine and models → + Add model and paste a Hugging Face repo (`owner/repo`, `owner/repo @Q8_0`, or its link), or tap Ask an AI to have any chatbot pick the best compatible model for your phone's hardware. SynthKit works with split GGUF files made for `acestep.cpp` or `acemusic.cpp`. Each model has its own license, so check it before using one.
+Go to Settings → Engine and models → + Add model and paste a Hugging Face repo (`owner/repo`, `owner/repo @Q8_0`, or its link), or tap Ask an AI to have any chatbot pick the best compatible model for your phone's hardware and the engine you picked (its answer ends in a code block you can copy in one tap). SynthKit works with split GGUF files made for `acestep.cpp` or `acemusic.cpp`. Each model has its own license, so check it before using one.
 
 **Flash de-hiss (optional):** Flash can run Hissyfilter on each song after the decoder. Get the file from [mcnameface/ACE-Music-v1-Flash-hissyfilter](https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter) (`hissyfilter.safetensors`) or use the small GGUF conversion made with [HOT-Step-CPP](https://github.com/scragnog/HOT-Step-CPP)'s converter, then paste its link in + Add model or use Import GGUFs in the Flash panel. SynthKit finds it by what's inside and shows a De-hiss strength slider (1 is the release's setting, 0 turns it off). The weights are not included: they're under the ACE Music v1 Flash Community License, for personal use within its terms.
+
+**Flash A/B tests:** Create → Tune → Reuse the last song's music renders the newest Flash song's music codes, plan and seeds again, so the LM doesn't run and only the engine side (DiT, decoder, de-hiss, steps, backend) changes. Tune → Nerd knobs has the Flash LM's sampling (temperature, Top-P, Top-K, repetition penalty and its window); the log's `[Sampling]` lines show what ran.
 
 ## How it works (for the nerds)
 

@@ -198,7 +198,7 @@ private fun AddModelDialog(onDismiss: () -> Unit) {
                         OutlinedButton(onClick = {
                             val free = (app.models.freeBytes() / 1_073_741_824L).toInt()
                             val accel = if (device?.npu == true) "Hexagon NPU" else "GPU and CPU (no NPU found)"
-                            copyPlain(context, AddModel.aiPrompt(device?.soc ?: "Unknown chip", ram, accel, free))
+                            copyPlain(context, AddModel.aiPrompt(device?.soc ?: "Unknown chip", ram, accel, free, app.settings.value.isFlash))
                             toast("Prompt copied. Paste it into any AI chatbot, then paste its answer here.")
                         }, modifier = Modifier.weight(1f)) { Text("Ask an AI") }
                     }

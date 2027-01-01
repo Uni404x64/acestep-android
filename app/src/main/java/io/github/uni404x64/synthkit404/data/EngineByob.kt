@@ -96,6 +96,8 @@ ENGINE FIELDS (inside "engine"):
             if (opts.flashLm.isNotEmpty()) append("- \"flash_lm_model\": one of ${opts.flashLm.joinToString(", ") { "\"$it\"" }}.\n")
             if (opts.flashDit.isNotEmpty()) append("- \"flash_dit_model\": one of ${opts.flashDit.joinToString(", ") { "\"$it\"" }}.\n")
             if (opts.flashDecoder.isNotEmpty()) append("- \"flash_decoder_model\": one of ${opts.flashDecoder.joinToString(", ") { "\"$it\"" }}.\n")
+            append("- Flash LM sampling of the music codes (0 or -1 = the release recipe): \"flash_temperature\" (0.05 to 2, release 1.0), \"flash_top_k\" (1 to 1000, release 100), \"flash_top_p\" (0.01 to 1, release 0.95), \"flash_repetition_penalty\" (1 to 2, release 1.2), \"flash_penalty_window\" (0 to 100 tokens, release 50; -1 = release). The plan stage keeps its own recipe.\n")
+            append("- \"reuse_music_codes\" (bool, Flash only): true renders every next song from the music codes, plan and seeds of the newest Flash song in the Library, so the LM doesn't run and only the engine side changes. Use it for A/B tests of the DiT, decoder, de-hiss, steps or backend. It stays on until a block sets it false; the LM sampling fields do nothing while it is on.\n")
             if (opts.flashHissy.isNotEmpty()) append("- \"hissyfilter_strength\" (float 0 to 1.5, Flash only): the de-hiss pass after the decoder. 1 is the release's setting, 0 turns it off. A/B 0, 0.5 and 1 on a FIXED seed.\n")
         }
         val head = APPENDIX.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon).replace("%MODELS%", models).replace("%FLASH%", flash)
@@ -136,6 +138,12 @@ ENGINE FIELDS (inside "engine"):
             put("flash_dit_model", s.flashDit)
             put("flash_decoder_model", s.flashDecoder)
             if (hissy) put("hissyfilter_strength", s.flashHissyStrength.toDouble())
+            put("flash_temperature", s.flashTemperature.toDouble())
+            put("flash_top_k", s.flashTopK)
+            put("flash_top_p", s.flashTopP.toDouble())
+            put("flash_repetition_penalty", s.flashPenalty.toDouble())
+            put("flash_penalty_window", s.flashWindow)
+            put("reuse_music_codes", s.flashReuseCodes)
         }
     }
 
@@ -144,7 +152,8 @@ ENGINE FIELDS (inside "engine"):
         "nofa", "clampfp16", "nobatchcfg", "hexagonprecision", "precision", "hexagonpowermode", "powermode",
         "hexagonhostbuf", "hostbuf", "hexagonopfilter", "opfilter", "extraenv", "env", "ditmodel", "lmmodel", "reset",
         "enginetype", "lowvram", "lmdevice", "decoderdevice", "flashlmmodel", "flashditmodel", "flashdecodermodel",
-        "lmseed", "abc", "redo", "hissyfilterstrength", "flashsteps",
+        "lmseed", "abc", "redo", "hissyfilterstrength", "flashsteps", "flashtemperature", "flashtopk", "flashtopp",
+        "flashrepetitionpenalty", "flashpenaltywindow", "reusemusiccodes",
     )
 
     fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
@@ -240,11 +249,29 @@ ENGINE FIELDS (inside "engine"):
                 s = s.copy(flashHissyStrength = (Math.round(it.coerceIn(0.0, HISSY_MAX.toDouble()) * 100.0) / 100.0).toFloat())
             } ?: run { ignored += "hissyfilter_strength (a number from 0 to 1.5)" }
         }
+        fun num(names: Array<String>, range: ClosedFloatingPointRange<Double>, set: (Double) -> Unit) {
+            prim(*names)?.let { p ->
+                val v = str(p).toDoubleOrNull()?.takeIf { it.isFinite() }
+                when {
+                    v == null -> ignored += "${names.first()} (a number)"
+                    v <= 0.0 -> set(0.0)
+                    else -> set(v.coerceIn(range.start, range.endInclusive))
+                }
+            }
+        }
+        num(arrayOf("flash_temperature"), 0.05..2.0) { s = s.copy(flashTemperature = (Math.round(it * 100.0) / 100.0).toFloat()) }
+        num(arrayOf("flash_top_k"), 1.0..1000.0) { s = s.copy(flashTopK = it.toInt()) }
+        num(arrayOf("flash_top_p"), 0.01..1.0) { s = s.copy(flashTopP = (Math.round(it * 100.0) / 100.0).toFloat()) }
+        num(arrayOf("flash_repetition_penalty"), 1.0..2.0) { s = s.copy(flashPenalty = (Math.round(it * 1000.0) / 1000.0).toFloat()) }
+        prim("flash_penalty_window")?.let { p ->
+            int(p)?.let { s = s.copy(flashWindow = if (it < 0) -1 else it.coerceIn(0, 100)) } ?: run { ignored += "flash_penalty_window (-1 to 100)" }
+        }
         prim("lm_seed")?.let { p -> str(p).toDoubleOrNull()?.let { s = s.copy(flashLmSeed = it.toLong().coerceAtLeast(-1)) } ?: run { ignored += "lm_seed" } }
         fun flag(names: Array<String>, set: (Boolean) -> Unit) {
             prim(*names)?.let { p -> bool(p)?.let(set) ?: run { ignored += names.first() } }
         }
         flag(arrayOf("lm_on_cpu")) { s = s.copy(lmOnCpu = it) }
+        flag(arrayOf("reuse_music_codes")) { s = s.copy(flashReuseCodes = it) }
         flag(arrayOf("skip_lm")) { s = s.copy(skipLm = it) }
         flag(arrayOf("no_flash_attention", "no_fa")) { s = s.copy(noFlashAttention = it) }
         flag(arrayOf("clamp_fp16")) { s = s.copy(clampFp16 = it) }
@@ -319,6 +346,13 @@ ENGINE FIELDS (inside "engine"):
         if (a.flashDit != b.flashDit) add("Flash DiT ${b.flashDit.ifEmpty { "auto" }}")
         if (a.flashDecoder != b.flashDecoder) add("Flash decoder ${b.flashDecoder.ifEmpty { "auto" }}")
         if (a.flashSteps != b.flashSteps) add("Flash steps ${if (b.flashSteps <= 0) "auto" else b.flashSteps.toString()}")
+        fun auto(v: Float) = if (v <= 0f) "auto" else "%.2f".format(v)
+        if (a.flashTemperature != b.flashTemperature) add("Flash temperature ${auto(b.flashTemperature)}")
+        if (a.flashTopK != b.flashTopK) add("Flash top_k ${if (b.flashTopK <= 0) "auto" else b.flashTopK.toString()}")
+        if (a.flashTopP != b.flashTopP) add("Flash top_p ${auto(b.flashTopP)}")
+        if (a.flashPenalty != b.flashPenalty) add("Flash repetition penalty ${if (b.flashPenalty <= 0f) "auto" else "%.3f".format(b.flashPenalty)}")
+        if (a.flashWindow != b.flashWindow) add("Flash penalty window ${if (b.flashWindow < 0) "auto" else b.flashWindow.toString()}")
+        if (a.flashReuseCodes != b.flashReuseCodes) add("reuse music codes ${onOff(b.flashReuseCodes)}")
         if (a.flashHissyStrength != b.flashHissyStrength) add("de-hiss ${if (b.flashHissyStrength <= 0f) "off" else "%.2f".format(b.flashHissyStrength)}")
     }
 

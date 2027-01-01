@@ -239,6 +239,14 @@ class AddModelTest {
         val t = AddModel.aiPrompt("Snapdragon 8 Elite", 16, "Hexagon NPU", 40)
         assertTrue(t.contains("Snapdragon 8 Elite, 16 GB RAM, Hexagon NPU, 40 GB free storage"))
         assertTrue(t.lines().last().contains("owner/repo @QUANT"))
+        assertTrue(t.contains("Only recommend acestep.cpp GGUFs"))
+        val f = AddModel.aiPrompt("Snapdragon 8 Elite", 16, "Hexagon NPU", 40, flash = true)
+        assertTrue(f.contains("Only recommend acemusic.cpp GGUFs") && f.contains("fenced code block"))
+    }
+
+    @Test fun anAnswerInACodeBlockPastes() {
+        assertEquals(Paste.Repo("someone/flash-gguf", "Q8_0"),
+            AddModel.parse("It's a solid pick.\n\n```\nsomeone/flash-gguf @Q8_0\n```"))
     }
 
     @Test fun dehissFilterIsAnOptionalFlashSlot() {

@@ -446,11 +446,26 @@ object AddModel {
         }
     }.getOrDefault(emptyList())
 
-    /** The prompt for Ask an AI, with this phone's real numbers. */
-    fun aiPrompt(chip: String, ramGb: Int, accel: String, freeGb: Int): String = """
+    /**
+     * The prompt for Ask an AI, with this phone's real numbers, for the engine
+     * picked in Settings only (naming both made bots answer with ACE-Step repos
+     * to someone shopping for Flash). The answer ends in a fenced block: one tap
+     * copies it, and the paste box reads the repo line inside it.
+     */
+    fun aiPrompt(chip: String, ramGb: Int, accel: String, freeGb: Int, flash: Boolean = false): String {
+        val engine = if (flash) {
+            "I use its ACE Music Flash engine (acemusic.cpp), so I need GGUFs converted for acemusic.cpp: its LM, DiT and audio decoder " +
+                "(the De-hiss filter is optional). Only recommend acemusic.cpp GGUFs; ACE-Step 1.5 / acestep.cpp models don't run on this engine."
+        } else {
+            "I use its ACE-Step 1.5 engine (acestep.cpp), so I need split GGUFs converted for acestep.cpp. " +
+                "Only recommend acestep.cpp GGUFs; ACE Music Flash / acemusic.cpp models don't run on this engine."
+        }
+        return """
 I make music offline on my Android phone with SynthKit 404.
 My phone: $chip, $ramGb GB RAM, $accel, $freeGb GB free storage.
-SynthKit runs split GGUF models built for acestep.cpp (ACE-Step 1.5) or acemusic.cpp (ACE Music Flash).
-Search Hugging Face for the best compatible GGUF repo for my phone. Tell me in one sentence what it's good at and what its license allows, then pick the best quality tier (e.g. Q8_0, Q6_K, Q5_K_M) that fits my phone's RAM and storage, and put ONLY the repo and chosen quant on its own final line as `owner/repo @QUANT` (or paste the exact `https://...gguf` file links) so I can paste your answer straight into the app.
+$engine
+Search Hugging Face for the best compatible GGUF repo for my phone. Tell me in one sentence what it's good at and what its license allows, then pick the best quality tier (e.g. Q8_0, Q6_K, Q5_K_M) that fits my phone's RAM and storage.
+End your answer with ONE fenced code block (three backticks) holding ONLY the repo and chosen quant as `owner/repo @QUANT`, or the exact `https://...gguf` file links one per line, so I can copy it in one tap and paste it straight into the app. Nothing else goes in that block.
 """.trim()
+    }
 }

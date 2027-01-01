@@ -568,15 +568,32 @@ class GenerationQueue(
         val id = job.id
         val s = settings.value
         if (job.request.usesSource) throw IOException("Flash can't do Cover, Repaint or Extend. Switch to ACE-Step in Settings → Engine and models.")
-        val seed = (job.flashReplay?.get("seed")?.jsonPrimitive?.longOrNull)?.takeIf { it >= 0 }
+        // Reuse music codes (Tune, or reuse_music_codes in BYOB): a new Create renders the codes of the
+        // newest Flash song again, so only the engine side changes between A/B takes.
+        val reused = if (job.flashReplay == null && job.preset == null && s.flashReuseCodes) lastFlashReplay() else null
+        if (job.flashReplay == null && job.preset == null && s.flashReuseCodes && reused == null) {
+            engine.note("Reuse music codes is on, but no Flash song in the Library has codes yet: running the LM")
+        }
+        val replayIn = job.flashReplay ?: reused?.second
+        val seed = (replayIn?.get("seed")?.jsonPrimitive?.longOrNull)?.takeIf { it >= 0 }
             ?: job.request.seed.takeIf { it >= 0 } ?: Random.nextLong(0, Int.MAX_VALUE.toLong())
         val req = job.request.copy(seed = seed, pauseAfterDraft = false)
-        val body = job.flashReplay?.let { FlashEngine.rerender(it, req.steps, req.format, FlashEngine.hissyStrength(s)) } ?: FlashEngine.request(req, s, seed)
-        engine.expectedCodes = job.flashReplay
+        val steps = if (reused != null) s.flashSteps else req.steps
+        val body = replayIn?.let { FlashEngine.rerender(it, steps, req.format, FlashEngine.hissyStrength(s)) } ?: FlashEngine.request(req, s, seed)
+        engine.expectedCodes = replayIn
             ?.let { r -> FlashEngine.str(r, "music_tokens").count { it == ',' } + 1 }
             ?: FlashEngine.expectedCodes(req)
-        engine.note(if (job.flashReplay != null) "Flash re-render from the saved replay (no LM)" else "Flash: plan, score and music codes, then DiT and decoder")
-        setState(id, GenState.Running(if (job.flashReplay != null) "Synthesizing" else "Composing", null, started))
+        engine.note(when {
+            reused != null -> "Flash: reusing the music codes of ${reused.first} (no LM), same plan and seeds"
+            job.flashReplay != null -> "Flash re-render from the saved replay (no LM)"
+            else -> "Flash: plan, score and music codes, then DiT and decoder"
+        })
+        if (replayIn == null) {
+            FlashEngine.tagsAlreadySaid(req).takeIf { it.isNotEmpty() }?.let {
+                engine.note("Flash caption: tags the description already says, not added again: ${it.joinToString(", ")}")
+            }
+        }
+        setState(id, GenState.Running(if (replayIn != null) "Synthesizing" else "Composing", null, started))
         engine.note("POST /synth (Flash) ${logJson(body)}")
         val rid = client.submitSynth(body)
         currentRemoteId = rid
@@ -615,6 +632,19 @@ class GenerationQueue(
             ResultNotifier.trackReady(context, track, took)
         }
     }
+
+    /** The newest Library song with Flash music codes: its folder name and replay request. */
+    private fun lastFlashReplay(): Pair<String, JsonObject>? =
+        libraryDir.listFiles().orEmpty().filter { it.isDirectory && it != currentDir }
+            .sortedByDescending { it.name.toLongOrNull() ?: 0L }
+            .firstNotNullOfOrNull { d ->
+                runCatching { Json.parseToJsonElement(File(d, FlashEngine.REPLAY_FILE).readText()).jsonObject }.getOrNull()
+                    ?.takeIf { FlashEngine.str(it, "music_tokens").isNotBlank() }?.let { r ->
+                        val title = runCatching { Json.parseToJsonElement(File(d, "meta.json").readText()).jsonObject }.getOrNull()
+                            ?.let { FlashEngine.str(it, "song_title").ifBlank { FlashEngine.str(it, "title") } }.orEmpty()
+                        "\"${title.ifBlank { d.name }}\"" to r
+                    }
+            }
 
     /** The entry of a render that starts now: meta.json says "running" until it ends. */
     private fun startEntry(job: GenJob, started: Long): File {

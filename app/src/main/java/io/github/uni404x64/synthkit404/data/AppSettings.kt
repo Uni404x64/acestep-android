@@ -68,6 +68,18 @@ data class EngineSettings(
     val flashHissy: String = "",
     /** De-hiss strength, 0 (off) to 1.5; 1 is the release's. Sent with each Flash request. */
     val flashHissyStrength: Float = 1.0f,
+    /**
+     * Sampling of Flash's music codes (the LM's long stage); 0, or -1 for the window,
+     * leaves each to the release recipe: temperature 1.0, top_k 100, top_p 0.95,
+     * repetition_penalty 1.2 over a window of 50. The plan stage keeps its own.
+     */
+    val flashTemperature: Float = 0f,
+    val flashTopK: Int = 0,
+    val flashTopP: Float = 0f,
+    val flashPenalty: Float = 0f,
+    val flashWindow: Int = -1,
+    /** Render the next Flash songs from the newest Flash song's music codes (no LM pass). */
+    val flashReuseCodes: Boolean = false,
 ) {
     val isFlash: Boolean get() = engineType == ENGINE_ACEMUSIC
 
@@ -159,6 +171,12 @@ class AppSettings(context: Context) {
             flashHissy = prefs.getString("flash_hissy", "") ?: "",
             flashHissyStrength = prefs.getFloat("flash_hissy_strength", d.flashHissyStrength)
                 .takeIf { it.isFinite() }?.coerceIn(0f, HISSY_MAX) ?: d.flashHissyStrength,
+            flashTemperature = prefs.getFloat("flash_temperature", d.flashTemperature).takeIf { it.isFinite() } ?: 0f,
+            flashTopK = prefs.getInt("flash_top_k", d.flashTopK),
+            flashTopP = prefs.getFloat("flash_top_p", d.flashTopP).takeIf { it.isFinite() } ?: 0f,
+            flashPenalty = prefs.getFloat("flash_penalty", d.flashPenalty).takeIf { it.isFinite() } ?: 0f,
+            flashWindow = prefs.getInt("flash_window", d.flashWindow),
+            flashReuseCodes = prefs.getBoolean("flash_reuse_codes", d.flashReuseCodes),
         )
     }
 
@@ -222,6 +240,12 @@ class AppSettings(context: Context) {
             .putInt("flash_steps", s.flashSteps)
             .putString("flash_hissy", s.flashHissy)
             .putFloat("flash_hissy_strength", s.flashHissyStrength)
+            .putFloat("flash_temperature", s.flashTemperature)
+            .putInt("flash_top_k", s.flashTopK)
+            .putFloat("flash_top_p", s.flashTopP)
+            .putFloat("flash_penalty", s.flashPenalty)
+            .putInt("flash_window", s.flashWindow)
+            .putBoolean("flash_reuse_codes", s.flashReuseCodes)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }

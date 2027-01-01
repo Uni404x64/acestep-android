@@ -213,4 +213,37 @@ class FlashTest {
         assertTrue(Byob.prompt(false, ws).startsWith("ACE-Step 1.5 input."))
         assertTrue(Byob.prompt(false, ws).contains("\"\" = the planner writes them"))
     }
+
+    @Test fun tagsAreLeftOutOnlyWhenTheDescriptionSaysThemAsWords() {
+        fun req(prompt: String, tags: List<String>) = CreateRequest(caption = "", lyrics = "la", uiPrompt = prompt, uiTags = tags)
+        val r = req("Gritty industrial breakbeat with a female vocalist", listOf("industrial breakbeat", "female vocals"))
+        assertEquals("Gritty industrial breakbeat with a female vocalist. Female vocals.", FlashEngine.caption(r))
+        assertEquals(listOf("industrial breakbeat"), FlashEngine.tagsAlreadySaid(r))
+        assertEquals(emptyList<String>(), FlashEngine.tagsAlreadySaid(req("", listOf("piano"))))
+    }
+
+    @Test fun flashMusicSamplingGoesOnlyWhenSet() {
+        val req = CreateRequest(caption = "lofi", lyrics = "")
+        assertNull(FlashEngine.request(req, EngineSettings(), 1)["music_sampling"])
+        val m = FlashEngine.request(req, EngineSettings(flashTemperature = 0.8f, flashTopK = 5000, flashWindow = 0), 1)["music_sampling"] as JsonObject
+        assertEquals(0.8, m["temperature"]!!.jsonPrimitive.content.toDouble(), 1e-9)
+        assertEquals("1000", m["top_k"]!!.jsonPrimitive.content)
+        assertEquals("0", m["penalty_window"]!!.jsonPrimitive.content)
+        assertNull(m["top_p"]); assertNull(m["repetition_penalty"])
+    }
+
+    @Test fun byobSetsFlashSamplingAndReuse() {
+        val opts = EngineByob.Options(backends = listOf(Backend.CPU), flash = true)
+        val a = EngineByob.apply(
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"flash_temperature":0.9,"flash_top_p":3,"flash_repetition_penalty":1.1,"flash_penalty_window":-1,"reuse_music_codes":true}""") as JsonObject,
+            EngineSettings(engineType = EngineSettings.ENGINE_ACEMUSIC, flashWindow = 20), opts)
+        assertEquals(0.9f, a.settings.flashTemperature, 1e-6f)
+        assertEquals(1f, a.settings.flashTopP, 0f)
+        assertEquals(1.1f, a.settings.flashPenalty, 1e-6f)
+        assertEquals(-1, a.settings.flashWindow)
+        assertTrue(a.settings.flashReuseCodes)
+        assertTrue(a.changed.any { it.contains("reuse music codes on") })
+        assertTrue(EngineByob.appendix(EngineSettings(), opts).contains("reuse_music_codes"))
+    }
 }

@@ -97,3 +97,13 @@ each chunk shares 2 s with its neighbours, so a 3 s chunk moves on by 1 s and a 
 4 s, half the work for the same output. The device keeps 3 s. `ACE_HISSYFILTER_CHUNK=<seconds>`
 (3 to 60) sets both. `[Save] de-hissing`, `[Save] mastering`, `[Save] encoding` and
 `[Hissyfilter] chunk i/N` lines let the app show which step the song is on.
+
+## 0011-hissy-device-chunks-sampling-log.patch
+
+On the S25's NPU the Hissyfilter took 0.99 s per 3 s chunk, 200 chunks for a 202 s song,
+because each chunk moves on by only 1 s. The device now runs 8 s chunks (a 6 s step, about
+900 MB, 2.2x less work, same output) and falls back to 3 s chunks, then the CPU. The log
+names the first nodes a device graph leaves on the CPU. Each job also logs its language
+model sampling per stage (`[Sampling] plan: temperature ..., top_k ..., top_p ...,
+repetition_penalty ..., penalty_window ...`), or `[Sampling] none` when the request brings
+its music codes.
