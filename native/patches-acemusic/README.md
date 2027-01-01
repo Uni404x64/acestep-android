@@ -73,3 +73,17 @@ New `src/master.h`, hook in `tools/am-server.cpp`. The WAV and MP3 writers hard-
 decoder's peaks at full scale. Like the official app, songs now go to -16 LUFS and through
 a 4x oversampled soft limiter before they are encoded (a `[Master]` log line gives the
 numbers). `ACE_MASTER=0` in the Engine debug field turns it off.
+
+## 0009-hissyfilter.patch
+
+New `src/hissyfilter.h`, ported from HOT-Step-CPP's `engine/src/post/hissyfilter.h` (MIT,
+Copyright (c) 2026 Rob (scragnog) and HOT-Step CPP contributors), plus its hook in
+`tools/am-server.cpp`. `--hissyfilter <file>` (the GGUF conversion or the official
+`hissyfilter.safetensors`; no weights ship) de-hisses each song after the decoder has left
+the store and before the 0008 master, in 3 s chunks on the device (the Hexagon NPU on the
+phone). It starts again on the CPU when a conv, norm or GELU node lands on the CPU, the
+device fails or the output is not finite. `hissyfilter_strength` in the `/synth` body (0 to
+1.5, default 1, 0 = off) sets the strength, and a `[Hissyfilter]` line logs the backend,
+strength, time per chunk and total. `ACE_HISSYFILTER_CPU=1` in the Engine debug field skips
+the NPU, for timing and NPU-vs-CPU checks. The STFT uses a small radix-2 FFT of its own in
+place of pocketfft.

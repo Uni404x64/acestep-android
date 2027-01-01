@@ -159,7 +159,7 @@ private fun SettingsHome(onGo: (Int) -> Unit) {
     if (showNotices) NoticesDialog(onDismiss = { showNotices = false })
 
     val missing = remember(dl, s.sharedModelDir, s.packId, s.engineType, tick) { if (s.isFlash) emptySet() else app.models.missingRoles() }
-    val flashMissing = remember(dl, s.engineType, s.flashLm, s.flashDit, s.flashDecoder, tick) { if (s.isFlash) flashMissing() else emptyList() }
+    val flashMissing = remember(dl, s.engineType, s.flashLm, s.flashDit, s.flashDecoder, s.flashHissy, tick) { if (s.isFlash) flashMissing() else emptyList() }
     val battery = remember(tick) { isIgnoringBattery(context) }
     val notifications = remember(tick) { notificationsAllowed(context) }
     val sharedOk = remember(s.sharedModelDir, tick) { s.sharedModelDir == null || app.models.hasAllFilesAccess() }

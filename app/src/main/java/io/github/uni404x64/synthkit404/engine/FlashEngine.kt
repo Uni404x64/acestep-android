@@ -24,7 +24,7 @@ object FlashEngine {
 
     const val REPLAY_FILE = "flash-replay.json"
 
-    /** Picked file per slot if it's on disk, else the first file of that architecture. */
+    /** Picked file per slot if it's on disk, else the first file of that architecture. HISSY is optional. */
     fun resolveSlots(local: List<Pair<String, String>>, s: EngineSettings): Map<FlashSlot, String?> {
         fun pick(slot: FlashSlot, chosen: String): String? {
             val of = local.filter { it.second == slot.arch }.map { it.first }.sorted()
@@ -34,8 +34,17 @@ object FlashEngine {
             FlashSlot.LM to pick(FlashSlot.LM, s.flashLm),
             FlashSlot.DIT to pick(FlashSlot.DIT, s.flashDit),
             FlashSlot.DECODER to pick(FlashSlot.DECODER, s.flashDecoder),
+            FlashSlot.HISSY to pick(FlashSlot.HISSY, s.flashHissy),
         )
     }
+
+    /** The slots Flash can't start without (the de-hiss filter is optional). */
+    fun missingSlots(slots: Map<FlashSlot, String?>): List<FlashSlot> =
+        slots.filter { (slot, file) -> file == null && !slot.optional }.keys.toList()
+
+    /** hissyfilter_strength of a request: 0 to 1.5, two decimals. */
+    fun hissyStrength(s: EngineSettings): Double =
+        (Math.round(s.flashHissyStrength.coerceIn(0f, io.github.uni404x64.synthkit404.data.HISSY_MAX) * 100.0) / 100.0)
 
     /** am-server stage labels pinned to the CPU (patches-acemusic/0001, ACE_CPU_STAGES). */
     fun cpuStages(s: EngineSettings): String = buildList {
@@ -68,6 +77,7 @@ object FlashEngine {
         put("abc", s.flashAbc)
         put("redo", s.flashRedo)
         put("output_format", if (req.format == "wav16") "wav16" else "mp3")
+        put("hissyfilter_strength", hissyStrength(s))
     }
 
     /**
@@ -75,10 +85,11 @@ object FlashEngine {
      * score, music codes and seeds, so the LM never runs; only [steps] (and
      * the output format) change. Steps <= 0 keeps the replay's own.
      */
-    fun rerender(replay: JsonObject, steps: Int, format: String): JsonObject = JsonObject(
+    fun rerender(replay: JsonObject, steps: Int, format: String, hissyStrength: Double? = null): JsonObject = JsonObject(
         replay + buildJsonObject {
             if (steps > 0) put("steps", steps.coerceIn(1, 100))
             put("output_format", if (format == "wav16") "wav16" else "mp3")
+            hissyStrength?.let { put("hissyfilter_strength", it) }
         },
     )
 

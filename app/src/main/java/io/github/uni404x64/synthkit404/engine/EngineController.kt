@@ -207,7 +207,7 @@ class EngineController(
 
     /** Flash loads its three models at launch, so a slot change means a restart too. */
     private fun sameFlash(a: EngineSettings, b: EngineSettings): Boolean =
-        a.flashLm == b.flashLm && a.flashDit == b.flashDit && a.flashDecoder == b.flashDecoder &&
+        a.flashLm == b.flashLm && a.flashDit == b.flashDit && a.flashDecoder == b.flashDecoder && a.flashHissy == b.flashHissy &&
             a.flashLowVram == b.flashLowVram && a.flashVaeChunk == b.flashVaeChunk &&
             a.flashVaeOverlap == b.flashVaeOverlap && a.flashLmDevice == b.flashLmDevice &&
             a.flashDecoderDevice == b.flashDecoderDevice
@@ -231,7 +231,7 @@ class EngineController(
         if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Models.")
         val local = models.localModels().map { it.name to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
         val slots = FlashEngine.resolveSlots(local, s)
-        val missing = slots.filterValues { it == null }.keys
+        val missing = FlashEngine.missingSlots(slots)
         if (missing.isNotEmpty()) {
             fail("Flash needs ${missing.joinToString { it.label }}. Import the GGUFs in Settings → Engine → Flash.")
         }
@@ -243,11 +243,14 @@ class EngineController(
             "--lm", java.io.File(dir, slots.getValue(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM)!!).absolutePath,
             "--dit", java.io.File(dir, slots.getValue(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT)!!).absolutePath,
             "--decoder", java.io.File(dir, slots.getValue(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER)!!).absolutePath,
-        ) + FlashEngine.launchArgs(s, port)
+        ) + listOfNotNull(slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.HISSY]).flatMap {
+            listOf("--hissyfilter", java.io.File(dir, it).absolutePath)
+        } + FlashEngine.launchArgs(s, port)
         appendLog(
             "[app] starting Flash engine (am-server): backend=${s.backend.id} threads=${s.threads} " +
                 "lm=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM]} dit=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT]} " +
-                "decoder=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER]} vae=${s.flashVaeChunk}/${s.flashVaeOverlap} " +
+                "decoder=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER]} " +
+                "hissyfilter=${slots[io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.HISSY] ?: "none"} vae=${s.flashVaeChunk}/${s.flashVaeOverlap} " +
                 "low_vram=${s.flashLowVram} lm_device=${s.flashLmDevice} decoder_device=${s.flashDecoderDevice} port=$port",
         )
         val pb = ProcessBuilder(args).redirectErrorStream(true).directory(context.cacheDir)

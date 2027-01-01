@@ -111,4 +111,59 @@ class FlashTest {
         assertTrue(EngineByob.appendix(EngineSettings(), opts).contains("flash_decoder_model"))
         assertFalse(EngineByob.appendix(EngineSettings(), opts.copy(flash = false)).contains("engine_type"))
     }
+
+    /** A safetensors file: 8-byte little-endian header length, then the JSON header. */
+    private fun safetensors(names: List<String>): ByteArray {
+        val json = names.joinToString(",", "{", "}") { "\"$it\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}" }
+        val b = json.toByteArray()
+        return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(b.size.toLong()).array() + b + ByteArray(4)
+    }
+
+    private val hissyNames = listOf("inp.weight", "inp.bias", "blocks.0.norm.norm.weight", "blocks.0.conv.weight", "out.weight", "out.bias")
+
+    @Test fun hissyfilterIsFoundByWhatIsInside() {
+        assertEquals("hissyfilter", GgufInfo.architecture(gguf("hissyfilter").inputStream()))
+        assertEquals(GgufInfo.FlashSlot.HISSY, GgufInfo.slotOf(GgufInfo.architecture(safetensors(hissyNames).inputStream())))
+        // another safetensors (a LoRA, the GroupNorm variant) is not the filter
+        assertNull(GgufInfo.architecture(safetensors(listOf("lora_A.weight", "lora_B.weight")).inputStream()))
+        assertNull(GgufInfo.architecture(safetensors(hissyNames - "blocks.0.norm.norm.weight").inputStream()))
+        assertTrue(GgufInfo.isModelFile("hissyfilter.safetensors"))
+        assertTrue(GgufInfo.isModelFile("x.gguf"))
+        assertFalse(GgufInfo.isModelFile("adapter.safetensors"))
+        assertEquals("hissyfilter", GgufInfo.shortName("hissyfilter.safetensors"))
+    }
+
+    @Test fun hissyfilterSlotIsOptional() {
+        val three = listOf("lm.gguf" to "acemusic-lm", "dit.gguf" to "acemusic-dit", "dec.gguf" to "acemusic-decoder")
+        val slots = FlashEngine.resolveSlots(three, EngineSettings())
+        assertNull(slots[GgufInfo.FlashSlot.HISSY])
+        assertTrue(FlashEngine.missingSlots(slots).isEmpty())
+        val four = FlashEngine.resolveSlots(three + ("hissyfilter.safetensors" to "hissyfilter"), EngineSettings())
+        assertEquals("hissyfilter.safetensors", four[GgufInfo.FlashSlot.HISSY])
+        assertEquals(listOf(GgufInfo.FlashSlot.DECODER), FlashEngine.missingSlots(FlashEngine.resolveSlots(three.take(2), EngineSettings())))
+    }
+
+    @Test fun dehissStrengthGoesWithEachRequest() {
+        val req = CreateRequest(caption = "lofi", lyrics = "")
+        assertEquals(1.0, FlashEngine.request(req, EngineSettings(), 1)["hissyfilter_strength"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        assertEquals(0.5, FlashEngine.request(req, EngineSettings(flashHissyStrength = 0.5f), 1)["hissyfilter_strength"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        assertEquals(1.5, FlashEngine.request(req, EngineSettings(flashHissyStrength = 9f), 1)["hissyfilter_strength"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        val replay = kotlinx.serialization.json.buildJsonObject { put("seed", kotlinx.serialization.json.JsonPrimitive(7)) }
+        assertEquals(0.0, FlashEngine.rerender(replay, 0, "mp3", 0.0)["hissyfilter_strength"]!!.jsonPrimitive.content.toDouble(), 0.0)
+        assertNull(FlashEngine.rerender(replay, 0, "mp3")["hissyfilter_strength"])
+    }
+
+    @Test fun byobSetsTheDehissStrength() {
+        val opts = EngineByob.Options(backends = listOf(Backend.CPU), flash = true, flashHissy = listOf("hissyfilter.gguf"))
+        fun apply(v: String) = EngineByob.apply(
+            kotlinx.serialization.json.Json.parseToJsonElement("""{"hissyfilter_strength":$v}""") as JsonObject,
+            EngineSettings(engineType = EngineSettings.ENGINE_ACEMUSIC), opts)
+        assertEquals(0.5f, apply("0.5").settings.flashHissyStrength, 0f)
+        assertTrue(apply("0.5").changed.any { it.contains("de-hiss 0.50") })
+        assertEquals(0f, apply("0").settings.flashHissyStrength, 0f)
+        assertEquals(1.5f, apply("2").settings.flashHissyStrength, 0f)
+        assertTrue(apply("\"loud\"").ignored.any { it.startsWith("hissyfilter_strength") })
+        assertTrue(EngineByob.appendix(EngineSettings(), opts).contains("hissyfilter_strength"))
+        assertFalse(EngineByob.appendix(EngineSettings(), opts.copy(flashHissy = emptyList())).contains("hissyfilter_strength"))
+    }
 }

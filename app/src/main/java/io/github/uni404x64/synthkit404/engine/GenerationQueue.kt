@@ -571,7 +571,7 @@ class GenerationQueue(
         val seed = (job.flashReplay?.get("seed")?.jsonPrimitive?.longOrNull)?.takeIf { it >= 0 }
             ?: job.request.seed.takeIf { it >= 0 } ?: Random.nextLong(0, Int.MAX_VALUE.toLong())
         val req = job.request.copy(seed = seed, pauseAfterDraft = false)
-        val body = job.flashReplay?.let { FlashEngine.rerender(it, req.steps, req.format) } ?: FlashEngine.request(req, s, seed)
+        val body = job.flashReplay?.let { FlashEngine.rerender(it, req.steps, req.format, FlashEngine.hissyStrength(s)) } ?: FlashEngine.request(req, s, seed)
         engine.expectedCodes = job.flashReplay
             ?.let { r -> FlashEngine.str(r, "music_tokens").count { it == ',' } + 1 }
             ?: FlashEngine.expectedCodes(req)

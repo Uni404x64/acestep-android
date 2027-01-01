@@ -30,14 +30,14 @@ object FlashImport {
             val name = displayName(context, uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
             withContext(Dispatchers.Main) { progress("Importing ${i + 1} of ${uris.size}: $name") }
             try {
-                if (!name.endsWith(".gguf", ignoreCase = true)) { lines += "✗ $name: not a GGUF, skipped"; continue }
+                if (!name.endsWith(".gguf", ignoreCase = true) && !GgufInfo.isHissyName(name)) { lines += "✗ $name: not a GGUF, skipped"; continue }
                 val arch = context.contentResolver.openInputStream(uri)?.use { GgufInfo.architecture(it.buffered()) }
                 val slot = GgufInfo.slotOf(arch)
                 if (slot == null) {
                     lines += if (arch in GgufInfo.FLASH_UNUSED || UNUSED_WORDS.any { name.lowercase().contains(it) }) {
                         "✗ $name: only used for covers or transcription, which this app doesn't run; skipped"
                     } else {
-                        "✗ $name: not an ACE Music Flash LM, DiT or decoder (${arch ?: "no architecture"}); skipped"
+                        "✗ $name: not an ACE Music Flash LM, DiT, decoder or de-hiss filter (${arch ?: "no architecture"}); skipped"
                     }
                     continue
                 }
@@ -76,6 +76,7 @@ object FlashImport {
                 GgufInfo.FlashSlot.LM -> it.copy(flashLm = name)
                 GgufInfo.FlashSlot.DIT -> it.copy(flashDit = name)
                 GgufInfo.FlashSlot.DECODER -> it.copy(flashDecoder = name)
+                GgufInfo.FlashSlot.HISSY -> it.copy(flashHissy = name)
             }
         }
     }

@@ -59,7 +59,8 @@ object AddModel {
         return owner.length <= 5 && name.length <= 5 && owner.none { it.isLowerCase() } && name.none { it.isLowerCase() }
     }
 
-    private fun isGgufLink(u: String) = u.substringBefore('?').substringBefore('#').lowercase().endsWith(".gguf")
+    private fun isGgufLink(u: String) = u.substringBefore('?').substringBefore('#').lowercase()
+        .let { it.endsWith(".gguf") || GgufInfo.isHissyName(it) }
 
     private val DECOR = Regex("""^[\s>*_`"'“”‘’•·-]*(?:\d+[.)]\s+)?[\s*_`"'“”‘’]*|[\s*_`"'“”‘’.!,;:]*$""")
 
@@ -203,6 +204,7 @@ object AddModel {
             "dit" -> "DiT (music)"
             "vae" -> "VAE (audio decoder)"
             "decoder" -> "Audio decoder"
+            "hissyfilter" -> "De-hiss filter (optional)"
             else -> role
         }
     }
@@ -216,8 +218,16 @@ object AddModel {
         "acemusic-lm" -> Slot(Engine.ACEMUSIC, "lm")
         "acemusic-dit" -> Slot(Engine.ACEMUSIC, "dit")
         "acemusic-decoder" -> Slot(Engine.ACEMUSIC, "decoder")
+        GgufInfo.HISSY_ARCH -> Slot(Engine.ACEMUSIC, "hissyfilter")
         else -> null
     }
+
+    /** Flash's optional slots: filled when a repo carries them, never missing. */
+    val OPTIONAL: Map<Engine, List<String>> = mapOf(Engine.ACEMUSIC to listOf("hissyfilter"))
+
+    /** Display order of a plan's picks: the required slots, then the optional ones. */
+    fun order(engine: Engine, role: String): Int =
+        (REQUIRED.getValue(engine) + OPTIONAL[engine].orEmpty()).indexOf(role).let { if (it < 0) 99 else it }
 
     val REQUIRED: Map<Engine, List<String>> = mapOf(
         Engine.ACESTEP to listOf("text_encoder", "lm", "dit", "vae"),
@@ -375,7 +385,7 @@ object AddModel {
                 picks += Pick(slot, c, fill, fill in local, builtin = true)
             } else missing += slot
         }
-        return Result.success(Plan(title, repo, engine, picks.sortedBy { REQUIRED.getValue(engine).indexOf(it.slot.role) },
+        return Result.success(Plan(title, repo, engine, picks.sortedBy { order(engine, it.slot.role) },
             choices, license, licenseUrl, missing, requestedQuant))
     }
 
@@ -390,7 +400,7 @@ object AddModel {
     /** Swap one slot's file (Pick files myself). */
     fun Plan.withChoice(slot: Slot, f: Candidate, local: Map<String, Long>): Plan =
         copy(picks = picks.filterNot { it.slot == slot } + pickFor(slot, f, repo?.substringBefore('/'), local))
-            .let { p -> p.copy(picks = p.picks.sortedBy { REQUIRED.getValue(engine).indexOf(it.slot.role) }) }
+            .let { p -> p.copy(picks = p.picks.sortedBy { order(engine, it.slot.role) }) }
 
     class FailureException(val failure: Failure) : Exception(message(failure))
 

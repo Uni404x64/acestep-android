@@ -660,8 +660,8 @@ private fun applyFormat(ws: io.github.uni404x64.synthkit404.data.Workspace, r: J
 internal fun flashMissing(): List<String> {
     val app = SynthKitApp.instance
     val local = app.models.localModels().map { it.name to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
-    return io.github.uni404x64.synthkit404.engine.FlashEngine.resolveSlots(local, app.settings.value)
-        .filterValues { it == null }.keys.map { it.label }
+    val slots = io.github.uni404x64.synthkit404.engine.FlashEngine.resolveSlots(local, app.settings.value)
+    return io.github.uni404x64.synthkit404.engine.FlashEngine.missingSlots(slots).map { it.label }
 }
 
 /** "Model by ACE Music", shown while the Flash engine is picked (as acemusic.cpp's own UI does). */

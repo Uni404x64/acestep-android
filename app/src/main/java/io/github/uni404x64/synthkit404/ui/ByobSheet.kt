@@ -184,6 +184,7 @@ fun engineByobOptions(context: Context): EngineByob.Options {
         flashLm = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM),
         flashDit = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT),
         flashDecoder = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER),
+        flashHissy = flashOf(io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.HISSY),
         flash = EngineEnv.flashBinary(context).exists(),
     )
 }

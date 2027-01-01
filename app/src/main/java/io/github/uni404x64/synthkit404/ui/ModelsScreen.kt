@@ -382,6 +382,7 @@ internal suspend fun deleteModel(context: android.content.Context, name: String,
                 flashLm = if (it.flashLm == name) "" else it.flashLm,
                 flashDit = if (it.flashDit == name) "" else it.flashDit,
                 flashDecoder = if (it.flashDecoder == name) "" else it.flashDecoder,
+                flashHissy = if (it.flashHissy == name) "" else it.flashHissy,
             )
         }
         app.engine.note("Deleted model $name")

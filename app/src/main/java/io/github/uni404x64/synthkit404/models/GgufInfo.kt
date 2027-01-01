@@ -8,15 +8,29 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Reads general.architecture from a GGUF header, without loading the file:
- * how ACE Music Flash files are told apart (acemusic-lm / -dit / -decoder),
- * whatever they are named.
+ * how ACE Music Flash files are told apart (acemusic-lm / -dit / -decoder /
+ * hissyfilter), whatever they are named. The official Hissyfilter release is
+ * a safetensors file: its header's tensor names give it "hissyfilter" too.
  */
 object GgufInfo {
-    enum class FlashSlot(val arch: String, val label: String) {
+    enum class FlashSlot(val arch: String, val label: String, val optional: Boolean = false) {
         LM("acemusic-lm", "Language model"),
         DIT("acemusic-dit", "DiT"),
         DECODER("acemusic-decoder", "Audio decoder"),
+        /** Hissyfilter, the de-hiss post filter: optional, shown only once a file is in the folder. */
+        HISSY("hissyfilter", "De-hiss filter", optional = true),
     }
+
+    const val HISSY_ARCH = "hissyfilter"
+
+    /** A safetensors file that may be Hissyfilter's (the only safetensors the model folder takes). */
+    fun isHissyName(name: String): Boolean = name.lowercase().let { it.endsWith(".safetensors") && it.contains("hissy") }
+
+    /** A file the model folder lists: any GGUF, plus Hissyfilter's safetensors. */
+    fun isModelFile(name: String): Boolean = name.endsWith(".gguf") || isHissyName(name)
+
+    /** The name without its extension, for chips. */
+    fun shortName(name: String): String = name.removeSuffix(".gguf").removeSuffix(".safetensors")
 
     /** Flash files that this app doesn't use (cover / tokenize / transcribe tools). */
     val FLASH_UNUSED = setOf("acemusic-encoder", "acemusic-tokenizer", "mert2", "sheetsage2")
@@ -37,7 +51,8 @@ object GgufInfo {
     /** Architecture from the start of a GGUF stream; null when it isn't GGUF or has none. */
     fun architecture(input: InputStream): String? {
         val d = LittleEndian(DataInputStream(input))
-        if (d.u32() != 0x46554747L) return null // "GGUF"
+        val magic = d.u32()
+        if (magic != 0x46554747L) return safetensorsArch(magic, d) // "GGUF"
         val version = d.u32()
         if (version < 2 || version > 3) return null
         d.u64() // tensors
@@ -49,6 +64,19 @@ object GgufInfo {
             d.skipValue(type)
         }
         return null
+    }
+
+    /**
+     * A safetensors header (8-byte little-endian length, then JSON) that names
+     * Hissyfilter's tensors: "hissyfilter". [low] is the length's first 4 bytes.
+     */
+    private fun safetensorsArch(low: Long, d: LittleEndian): String? {
+        val len = low or (d.u32() shl 32)
+        if (len < 2 || len > (1 shl 20)) return null
+        val header = d.str(len)
+        if (!header.startsWith("{")) return null
+        val hissy = listOf("inp.weight", "out.weight", "blocks.0.norm.norm.weight", "blocks.0.conv.weight")
+        return if (hissy.all { header.contains("\"$it\"") }) HISSY_ARCH else null
     }
 
     private class LittleEndian(private val d: DataInputStream) {
@@ -72,6 +100,9 @@ object GgufInfo {
         fun str(max: Int): String {
             val n = u64()
             if (n < 0 || n > max) throw EOFException("string too long")
+            return str(n)
+        }
+        fun str(n: Long): String {
             val b = ByteArray(n.toInt()); d.readFully(b)
             return String(b, Charsets.UTF_8)
         }

@@ -96,21 +96,21 @@ class ModelStore(private val context: Context, private val settings: AppSettings
 
     fun localModels(): List<LocalModel> =
         dir().listFiles().orEmpty()
-            .filter { it.isFile && it.name.endsWith(".gguf") }
+            .filter { it.isFile && GgufInfo.isModelFile(it.name) }
             .map { LocalModel(it) }
             .sortedBy { it.name }
 
     /** Every model file in the folder, finished or not: *.gguf plus half-done *.gguf.part downloads. */
     fun allModelFiles(): List<File> =
         dir().listFiles().orEmpty()
-            .filter { it.isFile && (it.name.endsWith(".gguf") || it.name.endsWith(".gguf.part")) }
+            .filter { it.isFile && (GgufInfo.isModelFile(it.name) || (it.name.endsWith(".part") && GgufInfo.isModelFile(it.name.removeSuffix(".part")))) }
             .sortedBy { it.name }
 
     /** Delete one model file from the model folder. Only plain files directly in it. */
     fun delete(name: String): Boolean {
         val f = File(dir(), name)
         if (f.parentFile?.canonicalPath != dir().canonicalPath || !f.isFile) return false
-        if (!(name.endsWith(".gguf") || name.endsWith(".gguf.part"))) return false
+        if (!GgufInfo.isModelFile(name.removeSuffix(".part"))) return false
         return f.delete()
     }
 

@@ -347,6 +347,7 @@ private fun switchTo(s: EngineSettings, plan: AddModel.Plan): EngineSettings {
             flashLm = name("lm") ?: s.flashLm,
             flashDit = name("dit") ?: s.flashDit,
             flashDecoder = name("decoder") ?: s.flashDecoder,
+            flashHissy = name("hissyfilter") ?: s.flashHissy,
         )
     }
 }

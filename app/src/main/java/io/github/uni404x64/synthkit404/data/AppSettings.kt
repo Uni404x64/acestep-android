@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** The top of the De-hiss strength range (the safe upper bound of the release). */
+const val HISSY_MAX = 1.5f
+
 /** Everything the user can change, persisted in SharedPreferences. */
 data class EngineSettings(
     val backend: Backend = EngineDefaults.BACKEND,
@@ -59,6 +62,10 @@ data class EngineSettings(
     val flashRedo: Int = 16,
     /** LM token seed; -1 = the same as the song's seed. */
     val flashLmSeed: Long = -1,
+    /** Hissyfilter weights in the model folder ("" = the first one found; none = off). */
+    val flashHissy: String = "",
+    /** De-hiss strength, 0 (off) to 1.5; 1 is the release's. Sent with each Flash request. */
+    val flashHissyStrength: Float = 1.0f,
 ) {
     val isFlash: Boolean get() = engineType == ENGINE_ACEMUSIC
 
@@ -146,6 +153,9 @@ class AppSettings(context: Context) {
             flashAbc = prefs.getBoolean("flash_abc", d.flashAbc),
             flashRedo = prefs.getInt("flash_redo", d.flashRedo).takeIf { it in setOf(12, 16, 32) } ?: d.flashRedo,
             flashLmSeed = prefs.getLong("flash_lm_seed", d.flashLmSeed),
+            flashHissy = prefs.getString("flash_hissy", "") ?: "",
+            flashHissyStrength = prefs.getFloat("flash_hissy_strength", d.flashHissyStrength)
+                .takeIf { it.isFinite() }?.coerceIn(0f, HISSY_MAX) ?: d.flashHissyStrength,
         )
     }
 
@@ -206,6 +216,8 @@ class AppSettings(context: Context) {
             .putBoolean("flash_abc", s.flashAbc)
             .putInt("flash_redo", s.flashRedo)
             .putLong("flash_lm_seed", s.flashLmSeed)
+            .putString("flash_hissy", s.flashHissy)
+            .putFloat("flash_hissy_strength", s.flashHissyStrength)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }

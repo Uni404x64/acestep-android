@@ -37,6 +37,8 @@ object EngineByob {
         val flashLm: List<String> = emptyList(),
         val flashDit: List<String> = emptyList(),
         val flashDecoder: List<String> = emptyList(),
+        /** Hissyfilter files on the phone: hissyfilter_strength is offered only with one. */
+        val flashHissy: List<String> = emptyList(),
         /** Whether this build carries am-server. */
         val flash: Boolean = false,
     )
@@ -94,13 +96,14 @@ ENGINE FIELDS (inside "engine"):
             if (opts.flashLm.isNotEmpty()) append("- \"flash_lm_model\": one of ${opts.flashLm.joinToString(", ") { "\"$it\"" }}.\n")
             if (opts.flashDit.isNotEmpty()) append("- \"flash_dit_model\": one of ${opts.flashDit.joinToString(", ") { "\"$it\"" }}.\n")
             if (opts.flashDecoder.isNotEmpty()) append("- \"flash_decoder_model\": one of ${opts.flashDecoder.joinToString(", ") { "\"$it\"" }}.\n")
+            if (opts.flashHissy.isNotEmpty()) append("- \"hissyfilter_strength\" (float 0 to 1.5, Flash only): the de-hiss pass after the decoder. 1 is the release's setting, 0 turns it off. A/B 0, 0.5 and 1 on a FIXED seed.\n")
         }
         val head = APPENDIX.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon).replace("%MODELS%", models).replace("%FLASH%", flash)
-        return "\n\n" + head + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(current, Backend.HEXAGON in opts.backends, opts.flash))
+        return "\n\n" + head + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(current, Backend.HEXAGON in opts.backends, opts.flash, opts.flashHissy.isNotEmpty()))
     }
 
     /** The engine fields with their current values, as the bot should write them. */
-    fun snapshot(s: EngineSettings, hexagon: Boolean = true, flash: Boolean = false): JsonObject = buildJsonObject {
+    fun snapshot(s: EngineSettings, hexagon: Boolean = true, flash: Boolean = false, hissy: Boolean = false): JsonObject = buildJsonObject {
         put("backend", s.backend.id)
         put("threads", s.threads)
         put("vae_device", s.vaeDevice.id)
@@ -131,6 +134,7 @@ ENGINE FIELDS (inside "engine"):
             put("flash_lm_model", s.flashLm)
             put("flash_dit_model", s.flashDit)
             put("flash_decoder_model", s.flashDecoder)
+            if (hissy) put("hissyfilter_strength", s.flashHissyStrength.toDouble())
         }
     }
 
@@ -139,7 +143,7 @@ ENGINE FIELDS (inside "engine"):
         "nofa", "clampfp16", "nobatchcfg", "hexagonprecision", "precision", "hexagonpowermode", "powermode",
         "hexagonhostbuf", "hostbuf", "hexagonopfilter", "opfilter", "extraenv", "env", "ditmodel", "lmmodel", "reset",
         "enginetype", "lowvram", "lmdevice", "decoderdevice", "flashlmmodel", "flashditmodel", "flashdecodermodel",
-        "lmseed", "abc", "redo",
+        "lmseed", "abc", "redo", "hissyfilterstrength",
     )
 
     fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
@@ -193,7 +197,7 @@ ENGINE FIELDS (inside "engine"):
             if (bool(p) == true) {
                 val d = EngineSettings()
                 s = d.copy(sharedModelDir = s.sharedModelDir, packId = s.packId, lmModel = s.lmModel, ditModel = s.ditModel,
-                    flashLm = s.flashLm, flashDit = s.flashDit, flashDecoder = s.flashDecoder)
+                    flashLm = s.flashLm, flashDit = s.flashDit, flashDecoder = s.flashDecoder, flashHissy = s.flashHissy)
                 changed += "reset to defaults"
             }
         }
@@ -229,6 +233,11 @@ ENGINE FIELDS (inside "engine"):
         device(arrayOf("lm_device")) { s = s.copy(flashLmDevice = it) }
         device(arrayOf("decoder_device")) { s = s.copy(flashDecoderDevice = it) }
         prim("redo")?.let { p -> int(p)?.takeIf { it in setOf(12, 16, 32) }?.let { s = s.copy(flashRedo = it) } ?: run { ignored += "redo (12, 16 or 32)" } }
+        prim("hissyfilter_strength")?.let { p ->
+            str(p).toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
+                s = s.copy(flashHissyStrength = (Math.round(it.coerceIn(0.0, HISSY_MAX.toDouble()) * 100.0) / 100.0).toFloat())
+            } ?: run { ignored += "hissyfilter_strength (a number from 0 to 1.5)" }
+        }
         prim("lm_seed")?.let { p -> str(p).toDoubleOrNull()?.let { s = s.copy(flashLmSeed = it.toLong().coerceAtLeast(-1)) } ?: run { ignored += "lm_seed" } }
         fun flag(names: Array<String>, set: (Boolean) -> Unit) {
             prim(*names)?.let { p -> bool(p)?.let(set) ?: run { ignored += names.first() } }
@@ -307,6 +316,7 @@ ENGINE FIELDS (inside "engine"):
         if (a.flashLm != b.flashLm) add("Flash LM ${b.flashLm.ifEmpty { "auto" }}")
         if (a.flashDit != b.flashDit) add("Flash DiT ${b.flashDit.ifEmpty { "auto" }}")
         if (a.flashDecoder != b.flashDecoder) add("Flash decoder ${b.flashDecoder.ifEmpty { "auto" }}")
+        if (a.flashHissyStrength != b.flashHissyStrength) add("de-hiss ${if (b.flashHissyStrength <= 0f) "off" else "%.2f".format(b.flashHissyStrength)}")
     }
 
     private fun onOff(v: Boolean) = if (v) "on" else "off"

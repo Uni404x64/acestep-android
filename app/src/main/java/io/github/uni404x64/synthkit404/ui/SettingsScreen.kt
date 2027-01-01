@@ -503,10 +503,13 @@ internal fun FlashPanel(s: EngineSettings) {
         )
         io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.entries.forEach { slot ->
             val of = files.filter { it.second == slot.arch }.map { it.first }
+            // the de-hiss filter is optional: no row at all until a file is in the folder
+            if (slot.optional && of.isEmpty()) return@forEach
             val chosen = when (slot) {
                 io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM -> s.flashLm
                 io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT -> s.flashDit
                 io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER -> s.flashDecoder
+                io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.HISSY -> s.flashHissy
             }
             val active = of.firstOrNull { it.name == chosen }?.name ?: of.map { it.name }.sorted().firstOrNull()
             Text((if (active != null) "✓ " else "✗ ") + slot.label, style = MaterialTheme.typography.labelLarge,
@@ -522,16 +525,26 @@ internal fun FlashPanel(s: EngineSettings) {
                                     io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM -> it.copy(flashLm = m.name)
                                     io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DIT -> it.copy(flashDit = m.name)
                                     io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.DECODER -> it.copy(flashDecoder = m.name)
+                                    io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.HISSY -> it.copy(flashHissy = m.name)
                                 }
                             }
                         },
-                        label = { Text("${m.name.removeSuffix(".gguf")} (${formatBytes(m.size)})") },
+                        label = { Text("${io.github.uni404x64.synthkit404.models.GgufInfo.shortName(m.name)} (${formatBytes(m.size)})") },
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = { pendingDelete = m.file }) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Delete ${m.name}", tint = MaterialTheme.colorScheme.error)
                     }
                 }
+            }
+            if (slot == io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.HISSY) {
+                LabeledSlider("De-hiss strength", if (s.flashHissyStrength <= 0f) "off" else "%.2f".format(s.flashHissyStrength),
+                    s.flashHissyStrength, 0f..io.github.uni404x64.synthkit404.data.HISSY_MAX) { v ->
+                    val snapped = (Math.round(v * 20f) / 20f).coerceIn(0f, io.github.uni404x64.synthkit404.data.HISSY_MAX)
+                    app.settings.update { it.copy(flashHissyStrength = snapped) }
+                }
+                Text("1 is the release's setting, 0 turns it off. Runs after the decoder, on the NPU when the engine uses it (else the CPU).",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (slot == io.github.uni404x64.synthkit404.models.GgufInfo.FlashSlot.LM) {
                 Text("Q5_K_M or better is advised for the LM.", style = MaterialTheme.typography.bodySmall,

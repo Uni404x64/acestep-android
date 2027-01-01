@@ -240,4 +240,21 @@ class AddModelTest {
         assertTrue(t.contains("Snapdragon 8 Elite, 16 GB RAM, Hexagon NPU, 40 GB free storage"))
         assertTrue(t.lines().last().contains("owner/repo @QUANT"))
     }
+
+    @Test fun dehissFilterIsAnOptionalFlashSlot() {
+        assertEquals(Slot(AddModel.Engine.ACEMUSIC, "hissyfilter"), AddModel.slotOf("hissyfilter"))
+        val c = listOf("lm-Q8_0.gguf", "dit-Q8_0.gguf", "decoder-F16.gguf", "hissyfilter-F16.gguf").map {
+            AddModel.Candidate(it, 100, null, AddModel.resolveUrl("someone/flash", it))
+        }
+        val a = mapOf("lm-Q8_0.gguf" to "acemusic-lm", "dit-Q8_0.gguf" to "acemusic-dit", "decoder-F16.gguf" to "acemusic-decoder",
+            "hissyfilter-F16.gguf" to "hissyfilter")
+        val p = AddModel.plan("t", "someone/flash", c, a, null, false, 12, emptyMap(), emptySet(), "other", null).getOrThrow()
+        assertEquals(listOf("lm", "dit", "decoder", "hissyfilter"), p.picks.map { it.slot.role })
+        assertTrue(p.missing.isEmpty())
+        val without = AddModel.plan("t", "someone/flash", c.take(3), a, null, false, 12, emptyMap(), emptySet(), "other", null).getOrThrow()
+        assertTrue(without.missing.isEmpty())
+        // a pasted link to the official safetensors release is read as a file link
+        val paste = AddModel.parse("https://huggingface.co/someone/filter/resolve/main/hissyfilter.safetensors")
+        assertTrue(paste is AddModel.Paste.File)
+    }
 }

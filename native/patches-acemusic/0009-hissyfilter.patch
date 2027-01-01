@@ -1,0 +1,987 @@
+SynthKit 404: Hissyfilter, the de-hiss post filter of ACE Music v1 Flash.
+
+src/hissyfilter.h is ported from engine/src/post/hissyfilter.h of HOT-Step-CPP
+(https://github.com/scragnog/HOT-Step-CPP, MIT), itself a port of the Apache-2.0
+hissyfilter/model.py. No weights ship: --hissyfilter names the file (the GGUF of
+HOT-Step-CPP or the official hissyfilter.safetensors). It runs on each track after
+the decoder has left the store and before the listening master of 0008, in 3 s
+chunks on the device (the Hexagon NPU), and falls back to the CPU when a node lands
+on the CPU, the device fails or the output is not finite. ACE_HISSYFILTER_CPU=1
+skips the device. hissyfilter_strength in the /synth body (0 to 1.5, default 1,
+0 = off) sets the strength. A [Hissyfilter] line logs the backend, the strength,
+the time per chunk and the total.
+
+diff --git a/src/hissyfilter.h b/src/hissyfilter.h
+new file mode 100644
+index 0000000..079a78f
+--- /dev/null
++++ b/src/hissyfilter.h
+@@ -0,0 +1,820 @@
++#pragma once
++// hissyfilter.h: SynthKit 404: Hissyfilter, the de-hiss post filter of ACE Music v1 Flash, PCM in,
++// PCM out. Ported from engine/src/post/hissyfilter.h of HOT-Step-CPP (MIT, Copyright (c) 2026 Rob
++// (scragnog) and HOT-Step CPP contributors), itself a port of hissyfilter/model.py of
++// https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter (code Apache License 2.0). The
++// weights are not part of this program: they are under the ACE Music v1 Flash Community License and
++// are loaded from the file --hissyfilter names.
++//
++// The network reads the 4096-point STFT (hop 480) of mid and side and returns a complex gain per cell;
++// strength s scales that gain in polar form (|g|^s, angle(g) * s). The STFT pair, the features, the
++// gain and the chunk loop run on the CPU in f32 and follow the reference (torch.stft: centred, reflect
++// padding, periodic Hann, 1 + n / hop frames; torch.istft: window-squared envelope, the imaginary part
++// of the DC and Nyquist bins dropped). Only the convolution stack runs in ggml, as [time, frequency,
++// channels]. Changes from HOT-Step-CPP: a radix-2 FFT of our own in place of pocketfft, this engine's
++// backend lanes, the safetensors release read as well as the GGUF, a cancel check between chunks, and
++// a run on the device (the Hexagon NPU on the phone) that falls back to the CPU when a node lands on
++// the CPU, the device fails or the output is not finite. ACE_HISSYFILTER_CPU=1 runs it on the CPU.
++
++#include "audio-resample.h"
++#include "backend.h"
++#include "gguf-weights.h"
++#include "safetensors.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <complex>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <thread>
++#include <vector>
++
++// Seconds of audio per graph run: about 350 MB of activations at 3 s
++static const float HISSY_CHUNK_SECONDS = 3.0f;
++// The strength range the app offers: 1 is the release, 0 leaves the audio as it is
++static const float HISSY_STRENGTH_MAX  = 1.5f;
++
++// ACE_HISSYFILTER_CPU=1 skips the device
++static bool hissy_force_cpu(void) {
++    const char * e = getenv("ACE_HISSYFILTER_CPU");
++    return e && strcmp(e, "0") != 0 && e[0] != '\0';
++}
++
++struct HissyBlock {
++    ggml_tensor *norm_w, *norm_b, *conv_w, *conv_b, *mix_w, *mix_b;
++    int          dil_time, dil_freq;
++};
++
++// A weight as read from the file: ggml order, F16 for 4d kernels, F32 for the rest
++struct HissyTensor {
++    std::string          name;
++    ggml_type            type;
++    int64_t              ne[4];
++    int                  n_dims;
++    std::vector<uint8_t> bytes;
++};
++
++// The file, whatever its format
++struct HissyWeights {
++    int                      sample_rate = 0, fft = 0, hop = 0, channels = 0;
++    std::vector<int>         dil_time, dil_freq;
++    std::vector<HissyTensor> tensors;
++    std::string              format;  // "GGUF" or "safetensors"
++};
++
++// In-place radix-2 complex FFT of a fixed power of two size
++struct HissyFFT {
++    int                              n = 0;
++    std::vector<int>                 bitrev;
++    std::vector<std::complex<float>> twiddle;  // exp(-2 pi i k / n), k < n / 2
++};
++
++struct Hissyfilter {
++    int sample_rate = 0, fft = 0, hop = 0, channels = 0;
++
++    ggml_tensor *           inp_w = nullptr, *inp_b = nullptr, *out_w = nullptr, *out_b = nullptr;
++    std::vector<HissyBlock> blocks;
++
++    BackendLane          lane = BACKEND_LANE_AUDIO;
++    BackendPair          backends{};
++    bool                 backend_held = false;
++    ggml_backend_sched_t sched        = nullptr;
++    WeightCtx            weights{};
++    bool                 weights_ready = false;
++
++    ggml_context *       graph_ctx = nullptr;
++    std::vector<uint8_t> graph_memory;
++    ggml_cgraph *        graph         = nullptr;
++    ggml_tensor *        input         = nullptr;
++    ggml_tensor *        output        = nullptr;
++    int                  graph_frames  = 0;
++    size_t               compute_bytes = 0;  // largest compute buffer seen
++
++    HissyFFT           plan;
++    std::vector<float> window;  // periodic Hann [fft]
++};
++
++// What a run did, for the log
++struct HissyReport {
++    int         chunks = 0, splits = 0, cpu_nodes = 0;
++    size_t      compute_bytes = 0;
++    float       peak_in = 0.0f, peak_out = 0.0f;
++    double      seconds = 0.0;
++    std::string backend;  // where the network ran
++    std::string fallback; // why the device was left, empty when it was not
++};
++
++static void hissy_fft_init(HissyFFT * p, int n) {
++    p->n = n;
++    int bits = 0;
++    while ((1 << bits) < n) {
++        bits++;
++    }
++    p->bitrev.resize(n);
++    for (int i = 0; i < n; i++) {
++        int r = 0;
++        for (int b = 0; b < bits; b++) {
++            r |= ((i >> b) & 1) << (bits - 1 - b);
++        }
++        p->bitrev[i] = r;
++    }
++    p->twiddle.resize(n / 2);
++    for (int k = 0; k < n / 2; k++) {
++        const double a = -2.0 * M_PI * k / n;
++        p->twiddle[k]  = std::complex<float>((float) cos(a), (float) sin(a));
++    }
++}
++
++// Forward transform (inverse: conjugate in and out), unnormalised
++static void hissy_fft(const HissyFFT & p, std::complex<float> * x) {
++    const int n = p.n;
++    for (int i = 0; i < n; i++) {
++        const int j = p.bitrev[i];
++        if (i < j) {
++            std::swap(x[i], x[j]);
++        }
++    }
++    for (int len = 2; len <= n; len <<= 1) {
++        const int half = len / 2, step = n / len;
++        for (int i = 0; i < n; i += len) {
++            for (int k = 0; k < half; k++) {
++                const std::complex<float> t = x[i + k + half] * p.twiddle[(size_t) k * step];
++                x[i + k + half]             = x[i + k] - t;
++                x[i + k] += t;
++            }
++        }
++    }
++}
++
++// Runs body(begin, end) over [0, n) on the hardware threads
++template <typename F> static void hissy_parallel(int n, F body) {
++    const int threads = std::max(1, std::min(n, (int) std::thread::hardware_concurrency()));
++    if (threads == 1) {
++        body(0, n);
++        return;
++    }
++    std::vector<std::thread> pool;
++    const int                per = (n + threads - 1) / threads;
++    for (int t = 0; t < threads; t++) {
++        const int a = t * per, b = std::min(n, a + per);
++        if (a < b) {
++            pool.emplace_back([=]() { body(a, b); });
++        }
++    }
++    for (std::thread & t : pool) {
++        t.join();
++    }
++}
++
++// torch.stft of two real channels at once (mid as the real part, side as the imaginary part of one
++// complex FFT): spectrum[c][f * frames + t], frames = 1 + n / hop. Needs n > fft / 2.
++static void hissy_stft2(const Hissyfilter * h, const float * a, const float * b, int n,
++                        std::vector<std::complex<float>> spectrum[2]) {
++    const int fft = h->fft, half = fft / 2, bins = half + 1, frames = 1 + n / h->hop;
++    spectrum[0].assign((size_t) bins * frames, {});
++    spectrum[1].assign((size_t) bins * frames, {});
++    hissy_parallel(frames, [&](int t0, int t1) {
++        std::vector<std::complex<float>> z(fft);
++        for (int t = t0; t < t1; t++) {
++            for (int i = 0; i < fft; i++) {
++                int j = t * h->hop + i - half;
++                if (j < 0) {
++                    j = -j;
++                }
++                if (j >= n) {
++                    j = 2 * (n - 1) - j;
++                }
++                z[i] = std::complex<float>(a[j] * h->window[i], b[j] * h->window[i]);
++            }
++            hissy_fft(h->plan, z.data());
++            for (int f = 0; f < bins; f++) {
++                const std::complex<float> p = z[f], q = std::conj(z[(fft - f) % fft]);
++                spectrum[0][(size_t) f * frames + t] = 0.5f * (p + q);
++                spectrum[1][(size_t) f * frames + t] = std::complex<float>(0.0f, -0.5f) * (p - q);
++            }
++        }
++    });
++}
++
++// torch.istft(S, fft, hop, window=hann, center=True, length=n) of two spectra at once, into a and b
++static void hissy_istft2(const Hissyfilter * h, const std::vector<std::complex<float>> spectrum[2], int frames,
++                         int n, float * a, float * b) {
++    const int           fft = h->fft, half = fft / 2, bins = half + 1;
++    std::vector<float>  rows[2] = { std::vector<float>((size_t) frames * fft), std::vector<float>((size_t) frames * fft) };
++    hissy_parallel(frames, [&](int t0, int t1) {
++        std::vector<std::complex<float>> z(fft);
++        for (int t = t0; t < t1; t++) {
++            for (int f = 0; f < bins; f++) {
++                std::complex<float> x = spectrum[0][(size_t) f * frames + t], y = spectrum[1][(size_t) f * frames + t];
++                if (f == 0 || f == half) {  // a real inverse reads only the real part of these two
++                    x = x.real();
++                    y = y.real();
++                }
++                // conjugated for the inverse
++                z[f] = std::conj(x + std::complex<float>(0.0f, 1.0f) * y);
++                if (f != 0 && f != half) {
++                    z[fft - f] = std::conj(std::conj(x) + std::complex<float>(0.0f, 1.0f) * std::conj(y));
++                }
++            }
++            hissy_fft(h->plan, z.data());
++            for (int i = 0; i < fft; i++) {
++                const std::complex<float> v = std::conj(z[i]) / (float) fft;
++                rows[0][(size_t) t * fft + i] = v.real() * h->window[i];
++                rows[1][(size_t) t * fft + i] = v.imag() * h->window[i];
++            }
++        }
++    });
++    // overlap-add over the output range, each sample from the frames that cover it
++    float * out[2] = { a, b };
++    hissy_parallel(n, [&](int i0, int i1) {
++        for (int i = i0; i < i1; i++) {
++            const int at = i + half;  // position in the padded signal
++            const int t0 = std::max(0, (at - fft) / h->hop + 1), t1 = std::min(frames - 1, at / h->hop);
++            double    sum[2] = { 0.0, 0.0 }, envelope = 0.0;
++            for (int t = t0; t <= t1; t++) {
++                const int k = at - t * h->hop;
++                if (k < 0 || k >= fft) {
++                    continue;
++                }
++                sum[0] += rows[0][(size_t) t * fft + k];
++                sum[1] += rows[1][(size_t) t * fft + k];
++                envelope += (double) h->window[k] * h->window[k];
++            }
++            for (int c = 0; c < 2; c++) {
++                out[c][i] = envelope > 1e-11 ? (float) (sum[c] / envelope) : 0.0f;
++            }
++        }
++    });
++}
++
++static void hissy_free(Hissyfilter * h) {
++    if (h->graph_ctx) {
++        ggml_free(h->graph_ctx);
++    }
++    if (h->sched) {
++        ggml_backend_sched_free(h->sched);
++    }
++    if (h->weights_ready) {
++        wctx_free(&h->weights);
++    } else if (h->weights.ctx) {
++        ggml_free(h->weights.ctx);
++    }
++    if (h->backend_held) {
++        backend_release(h->lane);
++    }
++    *h = Hissyfilter{};
++}
++
++// The release's grid, for the safetensors file that declares none (convert-flash-hissy.py)
++static const int HISSY_RELEASE_DILATIONS[10][2] = { { 1, 1 }, { 2, 1 }, { 4, 2 },  { 8, 1 }, { 16, 4 },
++                                                    { 1, 2 }, { 2, 1 }, { 4, 1 }, { 8, 2 }, { 16, 1 } };
++
++static void hissy_put(HissyWeights * w, const std::string & name, int n_dims, const int64_t * ne, const float * f32,
++                      const ggml_fp16_t * f16) {
++    HissyTensor t;
++    t.name   = name;
++    t.n_dims = n_dims;
++    size_t n = 1;
++    for (int i = 0; i < 4; i++) {
++        t.ne[i] = i < n_dims ? ne[i] : 1;
++        n *= (size_t) t.ne[i];
++    }
++    t.type = n_dims == 4 ? GGML_TYPE_F16 : GGML_TYPE_F32;
++    t.bytes.resize(n * ggml_type_size(t.type));
++    if (t.type == GGML_TYPE_F16) {
++        if (f16) {
++            memcpy(t.bytes.data(), f16, t.bytes.size());
++        } else {
++            ggml_fp32_to_fp16_row(f32, (ggml_fp16_t *) t.bytes.data(), (int64_t) n);
++        }
++    } else if (f32) {
++        memcpy(t.bytes.data(), f32, t.bytes.size());
++    } else {
++        ggml_fp16_to_fp32_row(f16, (float *) t.bytes.data(), (int64_t) n);
++    }
++    w->tensors.push_back(std::move(t));
++}
++
++static bool hissy_read_gguf(const char * path, HissyWeights * w, std::string & err) {
++    GGUFModel gf = {};
++    if (!gf_load(&gf, path)) {
++        err = std::string("cannot read ") + path;
++        return false;
++    }
++    auto fail = [&](const std::string & why) {
++        gf_close(&gf);
++        err = why;
++        return false;
++    };
++    const int64_t arch = gguf_find_key(gf.gguf, "general.architecture");
++    if (arch < 0 || std::string(gguf_get_val_str(gf.gguf, arch)) != "hissyfilter") {
++        return fail("not a Hissyfilter weights file");
++    }
++    const int64_t kt = gguf_find_key(gf.gguf, "hissyfilter.dilation_time");
++    const int64_t kf = gguf_find_key(gf.gguf, "hissyfilter.dilation_freq");
++    if (kt < 0 || kf < 0 || gguf_get_arr_n(gf.gguf, kt) != gguf_get_arr_n(gf.gguf, kf) ||
++        gguf_get_arr_type(gf.gguf, kt) != GGUF_TYPE_INT32 || gguf_get_arr_type(gf.gguf, kf) != GGUF_TYPE_INT32) {
++        return fail("Hissyfilter weights file has no dilation table");
++    }
++    for (const char * key : { "hissyfilter.sample_rate", "hissyfilter.fft_size", "hissyfilter.hop_size",
++                              "hissyfilter.channels" }) {
++        if (gguf_find_key(gf.gguf, key) < 0) {
++            return fail(std::string("Hissyfilter weights file lacks ") + key);
++        }
++    }
++    w->sample_rate     = (int) gf_get_u32(gf, "hissyfilter.sample_rate");
++    w->fft             = (int) gf_get_u32(gf, "hissyfilter.fft_size");
++    w->hop             = (int) gf_get_u32(gf, "hissyfilter.hop_size");
++    w->channels        = (int) gf_get_u32(gf, "hissyfilter.channels");
++    const int32_t * dt = (const int32_t *) gguf_get_arr_data(gf.gguf, kt);
++    const int32_t * df = (const int32_t *) gguf_get_arr_data(gf.gguf, kf);
++    w->dil_time.assign(dt, dt + gguf_get_arr_n(gf.gguf, kt));
++    w->dil_freq.assign(df, df + gguf_get_arr_n(gf.gguf, kf));
++    for (int64_t i = 0; i < gguf_get_n_tensors(gf.gguf); i++) {
++        const char *  name = gguf_get_tensor_name(gf.gguf, i);
++        ggml_tensor * meta = ggml_get_tensor(gf.meta, name);
++        if (!meta || (meta->type != GGML_TYPE_F32 && meta->type != GGML_TYPE_F16)) {
++            return fail(std::string("Hissyfilter tensor ") + name + " is neither F32 nor F16");
++        }
++        const void * data = gf.mapping + gf.data_offset + gguf_get_tensor_offset(gf.gguf, i);
++        hissy_put(w, name, ggml_n_dims(meta), meta->ne, meta->type == GGML_TYPE_F32 ? (const float *) data : nullptr,
++                  meta->type == GGML_TYPE_F16 ? (const ggml_fp16_t *) data : nullptr);
++    }
++    gf_close(&gf);
++    w->format = "GGUF";
++    return true;
++}
++
++// The official hissyfilter.safetensors: PyTorch shapes, the release grid
++static bool hissy_read_safetensors(const char * path, HissyWeights * w, std::string & err) {
++    STFile st = {};
++    if (!st_open(&st, path)) {
++        err = std::string("cannot read ") + path;
++        return false;
++    }
++    bool ok = true;
++    for (const STEntry & e : st.entries) {
++        if (e.n_dims < 1 || e.n_dims > 4 || (e.dtype != "F32" && e.dtype != "F16" && e.dtype != "BF16")) {
++            err = "Hissyfilter tensor " + e.name + " has an unsupported type " + e.dtype;
++            ok  = false;
++            break;
++        }
++        int64_t ne[4] = { 1, 1, 1, 1 };
++        size_t  n     = 1;
++        for (int i = 0; i < e.n_dims; i++) {
++            ne[i] = e.shape[e.n_dims - 1 - i];  // PyTorch's last axis is ggml's first
++            n *= (size_t) ne[i];
++        }
++        const size_t width = e.dtype == "F32" ? 4 : 2;
++        if (e.data_end - e.data_start != n * width) {
++            err = "Hissyfilter tensor " + e.name + " has the wrong size";
++            ok  = false;
++            break;
++        }
++        const void * data = st_data(st, e);
++        if (e.dtype == "F16") {
++            hissy_put(w, e.name, e.n_dims, ne, nullptr, (const ggml_fp16_t *) data);
++            continue;
++        }
++        std::vector<float> f32(n);
++        if (e.dtype == "F32") {
++            memcpy(f32.data(), data, n * 4);
++        } else {
++            const uint16_t * bf = (const uint16_t *) data;
++            for (size_t i = 0; i < n; i++) {
++                const uint32_t bits = (uint32_t) bf[i] << 16;
++                memcpy(&f32[i], &bits, 4);
++            }
++        }
++        hissy_put(w, e.name, e.n_dims, ne, f32.data(), nullptr);
++    }
++    st_close(&st);
++    if (!ok) {
++        return false;
++    }
++    const HissyTensor * inp = nullptr;
++    for (const HissyTensor & t : w->tensors) {
++        if (t.name == "inp.weight") {
++            inp = &t;
++        }
++    }
++    if (!inp) {
++        err = "not a Hissyfilter weights file";
++        return false;
++    }
++    w->sample_rate = 48000;
++    w->fft         = 4096;
++    w->hop         = 480;
++    w->channels    = (int) inp->ne[3];
++    for (const auto & d : HISSY_RELEASE_DILATIONS) {
++        w->dil_time.push_back(d[0]);
++        w->dil_freq.push_back(d[1]);
++    }
++    w->format = "safetensors";
++    return true;
++}
++
++// Reads the file (GGUF or safetensors, told apart by their first bytes) and checks its tensors
++static bool hissy_read(const char * path, HissyWeights * w, std::string & err) {
++    char  magic[4] = {};
++    FILE * f       = fopen(path, "rb");
++    if (!f) {
++        err = std::string("cannot open ") + path;
++        return false;
++    }
++    const size_t got = fread(magic, 1, 4, f);
++    fclose(f);
++    const bool gguf = got == 4 && memcmp(magic, "GGUF", 4) == 0;
++    if (!(gguf ? hissy_read_gguf(path, w, err) : hissy_read_safetensors(path, w, err))) {
++        return false;
++    }
++    if (w->dil_time.size() != w->dil_freq.size() || w->dil_time.empty()) {
++        err = "Hissyfilter weights file has no dilation table";
++        return false;
++    }
++    if (w->fft < 16 || (w->fft & (w->fft - 1)) != 0 || w->hop <= 0 || w->hop > w->fft || w->sample_rate <= 0) {
++        err = "Hissyfilter weights file declares an unsupported grid";
++        return false;
++    }
++    std::vector<std::string> names = { "inp.weight", "inp.bias", "out.weight", "out.bias" };
++    for (size_t i = 0; i < w->dil_time.size(); i++) {
++        for (const char * part :
++             { "norm.norm.weight", "norm.norm.bias", "conv.weight", "conv.bias", "mix.weight", "mix.bias" }) {
++            names.push_back("blocks." + std::to_string(i) + "." + part);
++        }
++    }
++    for (const std::string & name : names) {
++        bool found = false;
++        for (const HissyTensor & t : w->tensors) {
++            found = found || t.name == name;
++        }
++        if (!found) {
++            // the GroupNorm variant of the release names its norms otherwise
++            err = "Hissyfilter weights file lacks " + name;
++            return false;
++        }
++    }
++    for (const HissyTensor & t : w->tensors) {
++        if (t.name == "inp.weight" && (t.n_dims != 4 || t.ne[2] != 6)) {
++            err = "Hissyfilter input layer does not read 6 features";
++            return false;
++        }
++        if (t.name == "out.weight" && (t.n_dims != 4 || t.ne[3] != 4)) {
++            err = "Hissyfilter output layer does not write 4 values";
++            return false;
++        }
++    }
++    return true;
++}
++
++// Weights from w onto the backend of the lane
++static bool hissy_load(Hissyfilter * h, const HissyWeights & w, BackendLane lane, std::string & err) {
++    h->sample_rate = w.sample_rate;
++    h->fft         = w.fft;
++    h->hop         = w.hop;
++    h->channels    = w.channels;
++    h->lane         = backend_lane_for("Hissyfilter", lane);  // ACE_CPU_STAGES may name it
++    h->backends     = backend_init("Hissyfilter", h->lane);
++    h->backend_held = true;
++    h->sched = backend_sched_new(h->backends, 1024);
++    wctx_init(&h->weights, (int) w.tensors.size());
++    auto load = [&](const std::string & name) -> ggml_tensor * {
++        for (const HissyTensor & t : w.tensors) {
++            if (t.name == name) {
++                ggml_tensor * x = ggml_new_tensor(h->weights.ctx, t.type, t.n_dims, t.ne);
++                ggml_set_name(x, name.c_str());
++                h->weights.pending.push_back({ x, t.bytes.data(), t.bytes.size(), 0 });
++                return x;
++            }
++        }
++        return nullptr;
++    };
++    h->inp_w = load("inp.weight");
++    h->inp_b = load("inp.bias");
++    h->out_w = load("out.weight");
++    h->out_b = load("out.bias");
++    for (size_t i = 0; i < w.dil_time.size(); i++) {
++        const std::string p = "blocks." + std::to_string(i) + ".";
++        h->blocks.push_back({ load(p + "norm.norm.weight"), load(p + "norm.norm.bias"), load(p + "conv.weight"),
++                              load(p + "conv.bias"), load(p + "mix.weight"), load(p + "mix.bias"), w.dil_time[i],
++                              w.dil_freq[i] });
++    }
++    if (!wctx_alloc(&h->weights, h->backends.backend)) {
++        err = "cannot allocate the Hissyfilter weights";
++        return false;
++    }
++    h->weights_ready = true;
++    hissy_fft_init(&h->plan, h->fft);
++    h->window.resize(h->fft);
++    for (int i = 0; i < h->fft; i++) {
++        h->window[i] = (float) (0.5 - 0.5 * cos(2.0 * M_PI * i / h->fft));
++    }
++    return true;
++}
++
++// x: [time, frequency, channels]; kernel: [k_time, k_freq, in, out]; padding = dilation.
++static ggml_tensor * hissy_conv(ggml_context * ctx, ggml_tensor * kernel, ggml_tensor * bias, ggml_tensor * x, int dt,
++                                int df) {
++    const int     pt = kernel->ne[0] > 1 ? dt : 0, pf = kernel->ne[1] > 1 ? df : 0;
++    ggml_tensor * y  = ggml_conv_2d_direct(ctx, kernel, ggml_reshape_4d(ctx, x, x->ne[0], x->ne[1], x->ne[2], 1), 1,
++                                           1, pt, pf, dt, df);
++    y                = ggml_reshape_3d(ctx, y, y->ne[0], y->ne[1], y->ne[2]);
++    return ggml_add(ctx, y, ggml_reshape_3d(ctx, bias, 1, 1, bias->ne[0]));
++}
++
++// LayerNorm over the channels of each cell: channels to axis 0, normalise, back.
++static ggml_tensor * hissy_chan_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * w, ggml_tensor * b) {
++    ggml_tensor * c = ggml_cont(ctx, ggml_permute(ctx, x, 1, 2, 0, 3));  // [channels, time, frequency]
++    c               = ggml_add(ctx, ggml_mul(ctx, ggml_norm(ctx, c, 1e-5f), w), b);
++    return ggml_cont(ctx, ggml_permute(ctx, c, 2, 0, 1, 3));  // [time, frequency, channels]
++}
++
++static bool hissy_build(Hissyfilter * h, int frames, HissyReport & report, std::string & err) {
++    if (h->graph_ctx) {
++        ggml_backend_sched_reset(h->sched);
++        ggml_free(h->graph_ctx);
++        h->graph_ctx = nullptr;
++    }
++    h->graph_memory.resize(ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(1024, false));
++    ggml_init_params params = { h->graph_memory.size(), h->graph_memory.data(), true };
++    ggml_context *   ctx    = ggml_init(params);
++    const int        bins   = h->fft / 2 + 1;
++
++    h->input = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, frames, bins, 6);
++    ggml_set_input(h->input);
++    ggml_tensor * x = hissy_conv(ctx, h->inp_w, h->inp_b, h->input, 1, 1);
++    for (const HissyBlock & b : h->blocks) {
++        ggml_tensor * y = hissy_conv(ctx, b.conv_w, b.conv_b, hissy_chan_norm(ctx, x, b.norm_w, b.norm_b), b.dil_time,
++                                     b.dil_freq);
++        y               = hissy_conv(ctx, b.mix_w, b.mix_b, ggml_gelu_erf(ctx, y), 1, 1);
++        x               = ggml_add(ctx, x, y);
++    }
++    h->output = hissy_conv(ctx, h->out_w, h->out_b, x, 1, 1);  // [time, frequency, 4]
++    ggml_set_output(h->output);
++
++    h->graph = ggml_new_graph_custom(ctx, 1024, false);
++    ggml_build_forward_expand(h->graph, h->output);
++    h->graph_ctx = ctx;
++    if (!ggml_backend_sched_alloc_graph(h->sched, h->graph)) {
++        err = "graph allocation failed for " + std::to_string(frames) + " frames";
++        return false;
++    }
++    h->graph_frames = frames;
++
++    // a convolution, norm or GELU that falls back to the CPU would be silently slow, so on a device
++    // it is an error: the run starts again on the CPU
++    int        cpu_nodes = 0, cpu_core = 0;
++    const int  n_nodes   = ggml_graph_n_nodes(h->graph);
++    const bool device    = h->backends.backend != h->backends.cpu_backend;
++    for (int i = 0; device && i < n_nodes; i++) {
++        ggml_tensor * node = ggml_graph_node(h->graph, i);
++        if (ggml_backend_sched_get_tensor_backend(h->sched, node) != h->backends.cpu_backend) {
++            continue;
++        }
++        cpu_nodes++;
++        if (node->op == GGML_OP_CONV_2D || node->op == GGML_OP_NORM ||
++            (node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_GELU_ERF)) {
++            if (cpu_core == 0) {
++                fprintf(stderr, "[Hissyfilter] on the CPU: %s (%s)\n", ggml_op_desc(node), node->name);
++            }
++            cpu_core++;
++        }
++    }
++    const size_t bytes = ggml_backend_sched_get_buffer_size(h->sched, h->backends.backend);
++    h->compute_bytes   = std::max(h->compute_bytes, bytes);
++    report.splits      = ggml_backend_sched_get_n_splits(h->sched);
++    report.cpu_nodes   = cpu_nodes;
++    fprintf(stderr, "[Hissyfilter] graph: %d frames, %d nodes, %d splits, %d on the CPU, compute %.0f MB\n", frames,
++            n_nodes, report.splits, cpu_nodes, bytes / 1048576.0);
++    if (cpu_core) {
++        err = std::to_string(cpu_core) + " conv/norm/GELU nodes landed on the CPU";
++        return false;
++    }
++    return true;
++}
++
++// filter_audio(): one pass over [L: n][R: n] at the model rate, into out (same layout).
++static bool hissy_pass(Hissyfilter * h, const float * planar, int n, float strength, float * out, HissyReport & report,
++                       std::string & err) {
++    const int    bins = h->fft / 2 + 1, frames = 1 + n / h->hop;
++    const size_t cells = (size_t) bins * frames;
++    if (h->graph_frames != frames && !hissy_build(h, frames, report, err)) {
++        return false;
++    }
++    // to_ms: mid = mean(L, R), side = (L - R) / 2.
++    std::vector<float> mid(n), side(n);
++    for (int i = 0; i < n; i++) {
++        mid[i]  = (planar[i] + planar[n + i]) * 0.5f;
++        side[i] = (planar[i] - planar[n + i]) * 0.5f;
++    }
++    std::vector<std::complex<float>> spec[2];
++    hissy_stft2(h, mid.data(), side.data(), n, spec);
++
++    // Features: comp.real (mid, side), comp.imag (mid, side), 0.2 * log(|S| + 1e-5) (mid, side).
++    std::vector<float> features(6 * cells);
++    for (int c = 0; c < 2; c++) {
++        for (size_t k = 0; k < cells; k++) {
++            const std::complex<float> s   = spec[c][k];
++            const float               mag = std::abs(s);
++            const std::complex<float> cmp = s / std::pow(mag + 1e-5f, 0.7f);
++            features[(0 + c) * cells + k] = cmp.real();
++            features[(2 + c) * cells + k] = cmp.imag();
++            features[(4 + c) * cells + k] = std::log(mag + 1e-5f) * 0.2f;
++        }
++    }
++    ggml_backend_tensor_set(h->input, features.data(), 0, features.size() * sizeof(float));
++    if (ggml_backend_sched_graph_compute(h->sched, h->graph) != GGML_STATUS_SUCCESS) {
++        err = "graph compute failed";
++        return false;
++    }
++    std::vector<float> m(4 * cells);
++    ggml_backend_tensor_get(h->output, m.data(), 0, m.size() * sizeof(float));
++    for (float v : m) {
++        if (!std::isfinite(v)) {
++            err = "the network returned a value that is not finite";
++            return false;
++        }
++    }
++
++    // g = 1 + complex(m[0:2], m[2:4]); strength in polar form; S * g; iSTFT; to_lr.
++    for (int c = 0; c < 2; c++) {
++        for (size_t k = 0; k < cells; k++) {
++            std::complex<float> g(1.0f + m[(0 + c) * cells + k], m[(2 + c) * cells + k]);
++            if (strength != 1.0f) {
++                g = std::polar(std::pow(std::abs(g) + 1e-8f, strength), std::arg(g) * strength);
++            }
++            spec[c][k] *= g;
++        }
++    }
++    hissy_istft2(h, spec, frames, n, mid.data(), side.data());
++    for (int i = 0; i < n; i++) {
++        out[i]     = mid[i] + side[i];
++        out[n + i] = mid[i] - side[i];
++    }
++    report.chunks++;
++    return true;
++}
++
++// apply(): chunk_s seconds at a time; neighbouring chunks overlap by 2 * margin + fade, the outer
++// margin of each inner edge is dropped and the rest cross-faded linearly over the fade.
++static bool hissy_apply(Hissyfilter * h, const float * planar, int n, float strength, float chunk_s, float * out,
++                        HissyReport & report, std::string & err, bool (*cancelled)(void *), void * cancel_data) {
++    const int sr = h->sample_rate;
++    const int m = (int) (0.75 * sr), f = (int) (0.5 * sr), o = 2 * m + f;
++    const int c = std::max((int) (chunk_s * sr), o + sr);
++    if (n <= h->fft / 2) {  // too short for the reflect padding: nothing to filter
++        std::copy(planar, planar + 2 * (size_t) n, out);
++        return true;
++    }
++    if (n <= c) {
++        return hissy_pass(h, planar, n, strength, out, report, err);
++    }
++    std::vector<double> acc(2 * (size_t) n, 0.0), wsum(n, 0.0);
++    std::vector<float>  ramp(f), part, chunk;
++    for (int i = 0; i < f; i++) {
++        ramp[i] = (float) i / (float) (f - 1);
++    }
++    for (int start = 0; start < n; start += c - o) {
++        if (cancelled && cancelled(cancel_data)) {
++            err = "cancelled";
++            return false;
++        }
++        int       s = start;
++        const int e = std::min(n, s + c);
++        if (e - s < o + f && s > 0) {  // a tail too short for its own fades: extend the previous window
++            // HOT-Step-CPP: rounding down to the hop grid keeps the chunked output equal to one pass
++            s = std::max(0, e - c);
++            s -= s % h->hop;
++        }
++        const int len = e - s;
++        chunk.resize(2 * (size_t) len);
++        part.resize(2 * (size_t) len);
++        std::copy(planar + s, planar + e, chunk.begin());
++        std::copy(planar + n + s, planar + n + e, chunk.begin() + len);
++        if (!hissy_pass(h, chunk.data(), len, strength, part.data(), report, err)) {
++            return false;
++        }
++        std::vector<float> w(len, 1.0f);
++        if (s > 0) {
++            std::fill(w.begin(), w.begin() + m, 0.0f);
++            std::copy(ramp.begin(), ramp.end(), w.begin() + m);
++        }
++        if (e < n) {
++            std::fill(w.begin() + (len - m), w.end(), 0.0f);
++            std::copy(ramp.rbegin(), ramp.rend(), w.begin() + (len - m - f));
++        }
++        for (int i = 0; i < len; i++) {
++            acc[s + i] += (double) part[i] * w[i];
++            acc[(size_t) n + s + i] += (double) part[(size_t) len + i] * w[i];
++            wsum[s + i] += w[i];
++        }
++        if (e == n) {
++            break;
++        }
++    }
++    for (int i = 0; i < n; i++) {
++        const double ws = std::max(wsum[i], 1e-6);
++        out[i]          = (float) (acc[i] / ws);
++        out[n + i]      = (float) (acc[(size_t) n + i] / ws);
++    }
++    return true;
++}
++
++// One attempt on one lane, at the model's rate
++static bool hissy_try(const HissyWeights & w, BackendLane lane, const float * planar, int n, float strength,
++                      std::vector<float> & out, HissyReport & report, std::string & err, bool (*cancelled)(void *),
++                      void * cancel_data) {
++    Hissyfilter h;
++    bool        ok = hissy_load(&h, w, lane, err);
++    report.backend = h.backends.backend ? ggml_backend_name(h.backends.backend) : "none";
++    report.chunks  = 0;
++    if (ok) {
++        out.assign(2 * (size_t) n, 0.0f);
++        ok = hissy_apply(&h, planar, n, strength, HISSY_CHUNK_SECONDS, out.data(), report, err, cancelled,
++                         cancel_data);
++    }
++    report.compute_bytes = h.compute_bytes;
++    const bool device    = h.backends.backend && h.backends.backend != h.backends.cpu_backend;
++    hissy_free(&h);
++    if (!ok && !device) {
++        report.backend = "CPU";
++    }
++    return ok;
++}
++
++// The entry point: planar [L: n][R: n] at sample_rate, filtered in place. Reads the weights, runs on
++// the device (the audio lane) and falls back to the CPU, frees everything again. False leaves the
++// audio as it was.
++static bool hissy_run(const char * weights_path, float * planar, int n, int sample_rate, float strength,
++                      HissyReport & report, std::string & err, bool (*cancelled)(void *) = nullptr,
++                      void * cancel_data = nullptr) {
++    const auto started = std::chrono::steady_clock::now();
++    for (size_t i = 0; i < 2 * (size_t) n; i++) {
++        report.peak_in = std::max(report.peak_in, std::fabs(planar[i]));
++    }
++    report.peak_out = report.peak_in;
++    if (!(strength > 0.0f)) {  // off: no weights needed, audio unchanged
++        report.backend = "off";
++        return true;
++    }
++    strength = std::min(strength, HISSY_STRENGTH_MAX);
++    HissyWeights w;
++    if (!hissy_read(weights_path, &w, err)) {
++        return false;
++    }
++    const float *      src = planar;
++    int                len = n;
++    std::vector<float> resampled;
++    if (sample_rate != w.sample_rate) {
++        float * r = audio_resample(planar, n, sample_rate, w.sample_rate, 2, &len);
++        if (!r) {
++            err = "resampling to the filter's rate failed";
++            return false;
++        }
++        resampled.assign(r, r + 2 * (size_t) len);
++        free(r);
++        src = resampled.data();
++    }
++    std::vector<float> filtered;
++    bool               ok = false;
++    if (!hissy_force_cpu()) {
++        ok = hissy_try(w, BACKEND_LANE_AUDIO, src, len, strength, filtered, report, err, cancelled, cancel_data);
++        if (!ok && report.backend != "CPU" && err != "cancelled") {
++            report.fallback = err;
++            fprintf(stderr, "[Hissyfilter] %s failed (%s), running on the CPU\n", report.backend.c_str(),
++                    err.c_str());
++            err.clear();
++        }
++    }
++    if (!ok && err != "cancelled" && (hissy_force_cpu() || !report.fallback.empty())) {
++        ok = hissy_try(w, BACKEND_LANE_AUDIO_CPU, src, len, strength, filtered, report, err, cancelled, cancel_data);
++        report.backend = "CPU";
++    }
++    if (!ok) {
++        return false;
++    }
++    if (sample_rate != w.sample_rate) {
++        int     back_len = 0;
++        float * back     = audio_resample(filtered.data(), len, w.sample_rate, sample_rate, 2, &back_len);
++        if (!back) {
++            err = "resampling back to the input rate failed";
++            return false;
++        }
++        const int keep = std::min(n, back_len);
++        std::fill(planar, planar + 2 * (size_t) n, 0.0f);
++        std::copy(back, back + keep, planar);
++        std::copy(back + back_len, back + back_len + keep, planar + n);
++        free(back);
++    } else {
++        std::copy(filtered.begin(), filtered.end(), planar);
++    }
++    report.peak_out = 0.0f;
++    for (size_t i = 0; i < 2 * (size_t) n; i++) {
++        report.peak_out = std::max(report.peak_out, std::fabs(planar[i]));
++    }
++    report.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
++    return true;
++}
+diff --git a/tools/am-server.cpp b/tools/am-server.cpp
+index 03c11fd..4914660 100644
+--- a/tools/am-server.cpp
++++ b/tools/am-server.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "audio-io.h"
+ #include "backend.h"
++#include "hissyfilter.h"
+ #include "httplib.h"
+ #include "index.html.gz.hpp"
+ #include "master.h"
+@@ -178,6 +179,7 @@ struct Job {
+     std::string            result_body;
+     std::string            result_mime;
+     std::atomic<bool>      cancel{ false };
++    float                  hissy_strength = 1.0f;  // SynthKit 404: the request's hissyfilter_strength
+ 
+     // the audio of every track, song-major. guarded by mtx_audio: a reader
+     // waits on cv_audio for the bytes after those it has until audio_done.
+@@ -445,6 +447,7 @@ static std::string g_decoder_path;
+ static std::string g_transcriber_path;
+ static std::string g_encoder_path;
+ static std::string g_tokenizer_path;
++static std::string g_hissy_path;  // SynthKit 404: --hissyfilter, empty without one
+ 
+ static void on_signal(int) {
+     active_job_cancel();
+@@ -583,10 +586,28 @@ static void job_begin_audio(void * data, int track, double seconds) {
+ }
+ 
+ // Sink of the pipeline: the samples of a track that became final
++// SynthKit 404: whether Hissyfilter runs on the tracks of a job
++static bool job_dehiss(const Job * job) {
++    return !g_hissy_path.empty() && job->hissy_strength > 0.0f;
++}
++
++// SynthKit 404: hissyfilter_strength of a request body, 0 to HISSY_STRENGTH_MAX, 1 when absent
++static float request_hissy_strength(const std::string & json) {
++    float        strength = 1.0f;
++    yyjson_doc * doc      = yyjson_read(json.c_str(), json.size(), 0);
++    yyjson_val * v        = doc ? yyjson_obj_get(yyjson_doc_get_root(doc), "hissyfilter_strength") : nullptr;
++    if (v && yyjson_is_num(v)) {
++        const double d = yyjson_get_num(v);
++        strength       = std::isfinite(d) ? (float) std::max(0.0, std::min((double) HISSY_STRENGTH_MAX, d)) : 1.0f;
++    }
++    yyjson_doc_free(doc);
++    return strength;
++}
++
+ static void job_feed_audio(void * data, int track, const float * left, const float * right, size_t n) {
+     Job *       job = (Job *) data;
+     JobTrack &  t   = job->tracks[(size_t) track];
+-    if (master_enabled()) {
++    if (master_enabled() || job_dehiss(job)) {
+         t.pcm[0].insert(t.pcm[0].end(), left, left + n);
+         t.pcm[1].insert(t.pcm[1].end(), right, right + n);
+         return;
+@@ -604,7 +625,31 @@ static void job_close_audio(Job * job) {
+         if (track.pcm[0].empty()) {
+             continue;
+         }
+-        master_song(track.pcm);
++        // SynthKit 404: Hissyfilter, after the decoder has left the store and before the master
++        if (job_dehiss(job) && !job->cancel.load()) {
++            const size_t       n = track.pcm[0].size();
++            std::vector<float> planar(track.pcm[0]);
++            planar.insert(planar.end(), track.pcm[1].begin(), track.pcm[1].end());
++            HissyReport report;
++            std::string err;
++            if (hissy_run(g_hissy_path.c_str(), planar.data(), (int) n, AUDIO_DECODER_SAMPLE_RATE,
++                          job->hissy_strength, report, err, server_cancel_job, (void *) &job->cancel)) {
++                std::copy(planar.begin(), planar.begin() + (ptrdiff_t) n, track.pcm[0].begin());
++                std::copy(planar.begin() + (ptrdiff_t) n, planar.end(), track.pcm[1].begin());
++                fprintf(stderr,
++                        "[Hissyfilter] %s%s, strength %.2f, %d chunks of %.0f s, %.2f s per chunk, %.1f s total, peak "
++                        "%.3f to %.3f\n",
++                        report.backend.c_str(), report.fallback.empty() ? "" : " (device failed)",
++                        (double) job->hissy_strength, report.chunks, (double) HISSY_CHUNK_SECONDS,
++                        report.chunks ? report.seconds / report.chunks : 0.0, report.seconds, (double) report.peak_in,
++                        (double) report.peak_out);
++            } else {
++                fprintf(stderr, "[Hissyfilter] skipped, the song is kept as decoded: %s\n", err.c_str());
++            }
++        }
++        if (master_enabled()) {
++            master_song(track.pcm);
++        }
+         std::string bytes;
+         audio_stream_feed(&track.encoder, track.pcm[0].data(), track.pcm[1].data(), track.pcm[0].size(), &bytes);
+         for (std::vector<float> & side : track.pcm) {
+@@ -791,6 +836,8 @@ static void print_usage(const char * prog) {
+             "                         (default: -1, those of the model)\n"
+             "  --vae-overlap <N>      Latent frames two tiles share\n"
+             "                         (default: -1, those of the model)\n"
++            "  --hissyfilter <file>   Hissyfilter weights (GGUF or safetensors): de-hiss each\n"
++            "                         song, hissyfilter_strength of the request (default 1, 0: off)\n"
+             "\n"
+             "Debug:\n"
+             "  --no-fa                Disable flash attention\n"
+@@ -845,6 +892,8 @@ int main(int argc, char ** argv) {
+             params.no_fa = true;
+         } else if (!strcmp(argv[i], "--clamp-fp16")) {
+             params.clamp_fp16 = true;
++        } else if (!strcmp(argv[i], "--hissyfilter") && !last) {
++            g_hissy_path = argv[++i];
+         } else if (!strcmp(argv[i], "--dump") && !last) {
+             params.dump_dir = argv[++i];
+         } else {
+@@ -864,6 +913,20 @@ int main(int argc, char ** argv) {
+ 
+     LogCapture log_capture;
+ 
++    // SynthKit 404: a weights file that cannot be read leaves Hissyfilter off for the session
++    if (!g_hissy_path.empty()) {
++        HissyWeights hissy;
++        std::string  err;
++        if (hissy_read(g_hissy_path.c_str(), &hissy, err)) {
++            fprintf(stderr, "[Hissyfilter] %s weights, %d channels, %zu blocks: runs after the decoder%s\n",
++                    hissy.format.c_str(), hissy.channels, hissy.dil_time.size(),
++                    hissy_force_cpu() ? ", on the CPU (ACE_HISSYFILTER_CPU)" : "");
++        } else {
++            fprintf(stderr, "[Hissyfilter] off: %s\n", err.c_str());
++            g_hissy_path.clear();
++        }
++    }
++
+     // Model loads go through the store: NEVER by default (everything
+     // accumulates), STRICT with --low-vram (the language model and the audio
+     // models never resident together)
+@@ -938,6 +1001,7 @@ int main(int argc, char ** argv) {
+             return;
+         }
+         auto job = job_create();
++        job->hissy_strength = request_hissy_strength(multipart ? req.form.get_file("request").content : req.body);
+         if (!job_open_audio(job.get(), request, request.lm_batch_size * request.synth_batch_size)) {
+             res.status = 400;
+             res.set_content(json_string("error", "cannot encode the output format " + request.output_format),
+@@ -1073,6 +1137,9 @@ int main(int argc, char ** argv) {
+         std::vector<float> latents((size_t) T_lat * VAE_LATENT_CHANNELS);
+         memcpy(latents.data(), file.data(), file.size());
+         auto job = job_create();
++        if (req.form.has_file("request")) {
++            job->hissy_strength = request_hissy_strength(req.form.get_file("request").content);
++        }
+         if (!job_open_audio(job.get(), request, 1)) {
+             res.status = 400;
+             res.set_content(json_string("error", "cannot encode the output format " + request.output_format),

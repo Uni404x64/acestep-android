@@ -13,7 +13,7 @@ Describe a song, add lyrics if you want, and your phone generates it. SynthKit 4
 - **LoRA support** and a two-stage draft you can edit before the final render.
 - **Library:** star, rename, re-render, share, or save songs as MP3 or WAV.
 - **Runs on what the phone has:** CPU, OpenCL (Adreno), Vulkan, or the Snapdragon Hexagon NPU where the app finds one that works.
-- **ACE Music Flash (optional):** a second engine for GGUF files you bring yourself.
+- **ACE Music Flash (optional):** a second engine for GGUF files you bring yourself, with an optional de-hiss pass.
 
 ## Install
 
@@ -47,6 +47,8 @@ On a PC? The [ACE-Step Installer](https://github.com/Uni404x64/ACE-Step-Installe
 ## Add a model
 
 Go to Settings → Models → + Add model and paste a Hugging Face repo (`owner/repo`, `owner/repo @Q8_0`, or its link), or tap Ask an AI to have any chatbot pick the best compatible model for your phone's hardware. SynthKit works with split GGUF files made for `acestep.cpp` or `acemusic.cpp`. Each model has its own license—check it before using one.
+
+**Flash de-hiss (optional):** Flash can run Hissyfilter on each song after the decoder. Get the file from [mcnameface/ACE-Music-v1-Flash-hissyfilter](https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter) (`hissyfilter.safetensors`) or use the small GGUF conversion made with [HOT-Step-CPP](https://github.com/scragnog/HOT-Step-CPP)'s converter, then paste its link in + Add model or use Import GGUFs in the Flash panel. SynthKit finds it by what's inside and shows a De-hiss strength slider (1 is the release's setting, 0 turns it off). The weights are not included: they're under the ACE Music v1 Flash Community License, for personal use within its terms.
 
 ## Building
 
@@ -88,7 +90,7 @@ gradle :app:assembleRelease   # Gradle 8.11+, JDK 17
   and the Hexagon NPU. The app's own code is MIT; the APK as a whole also
   bundles the Qualcomm Hexagon runtime libraries above. Hexagon is offered only
   on phones where the app's runtime probe finds the NPU.
-- **ACE Music Flash (optional):** Includes the optional open-source `acemusic.cpp` (`am-server`) backend for user-supplied GGUFs (`lm`, `dit`, `decoder`). Weights are not included and have their own license. Model by [ACE Music](https://acemusic.ai). acemusic.cpp is MIT; its adapted reference code is Apache-2.0 and its language detector ports langid.py / py3langid (BSD).
+- **ACE Music Flash (optional):** Includes the optional open-source `acemusic.cpp` (`am-server`) backend for user-supplied GGUFs (`lm`, `dit`, `decoder`). Weights are not included and have their own license. Model by [ACE Music](https://acemusic.ai). acemusic.cpp is MIT; its adapted reference code is Apache-2.0 and its language detector ports langid.py / py3langid (BSD). The optional Hissyfilter de-hiss pass is ported from HOT-Step-CPP (MIT), itself a port of Apache-2.0 reference code; its weights are not included.
 - **Model weights** are not in the APK. The app downloads them when you ask,
   from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF),
   under their own licenses: ACE-Step 1.5 (MIT) and Qwen3-Embedding-0.6B

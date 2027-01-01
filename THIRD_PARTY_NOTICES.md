@@ -36,8 +36,9 @@ Notices).
 - Upstream: https://github.com/ServeurpersoCom/acemusic.cpp
 - License: MIT — Copyright (c) 2023-2026 The acemusic.cpp authors
 - Shipped as: `libam_server.so` (the `am-server` executable), built against the
-  same ggml tree as acestep.cpp. One small local patch (`native/patches-acemusic/`,
-  MIT) adds the thread count, backend folder and CPU-stage switches.
+  same ggml tree as acestep.cpp. Local patches (`native/patches-acemusic/`, MIT)
+  add the thread count, backend folder and CPU-stage switches, progress and cancel,
+  debug checks, the listening master and the Hissyfilter pass below.
 - Adapted reference code in `src/` is under the Apache License 2.0 (upstream file
   `src/ACE-Music-V1-Flash.LICENSE`); its full text is in section 5.
 - The language detector (`src/langid.h`) ports the classifier of langid.py
@@ -49,6 +50,17 @@ Notices).
 - Model by ACE Music (https://acemusic.ai). Flash weights are not included and
   have their own license (ACE Music v1 Flash Community License Agreement); the
   user brings them.
+
+### Hissyfilter port (optional de-hiss pass, inside `libam_server.so`)
+- `src/hissyfilter.h` (added by `native/patches-acemusic/0009-hissyfilter.patch`) is
+  ported from `engine/src/post/hissyfilter.h` of HOT-Step-CPP,
+  https://github.com/scragnog/HOT-Step-CPP
+- License: MIT — Copyright (c) 2026 Rob (scragnog) and HOT-Step CPP contributors
+- HOT-Step-CPP's file is itself a port of `hissyfilter/model.py` of
+  https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter, whose code is
+  under the Apache License 2.0 (full text in section 5).
+- No Hissyfilter weights are included or downloaded by the app: they are under the
+  ACE Music v1 Flash Community License Agreement, and the user brings them.
 
 ### ggml
 - Upstream: https://github.com/ggml-org/ggml (pinned as a submodule of acestep.cpp)
@@ -180,7 +192,8 @@ Downloaded at runtime from https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF
 | `Qwen3-Embedding-0.6B-*` text encoder | Qwen/Qwen3-Embedding-0.6B (https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | **Apache 2.0** (not MIT) — Copyright (c) Alibaba Cloud / Qwen Team |
 
 **ACE Music Flash (optional engine):** no Flash weights are included or downloaded
-by the app. Users import their own `lm`, `dit` and `decoder` GGUFs; those weights
+by the app. Users import their own `lm`, `dit` and `decoder` GGUFs (and, if they
+want the de-hiss pass, a Hissyfilter file); those weights
 are under ACE Music's own license (ACE Music v1 Flash Community License Agreement,
 https://huggingface.co/ACE-Music/ACE-Music-V1-Flash). Model by ACE Music,
 https://acemusic.ai.
@@ -192,7 +205,7 @@ law where you use it; SynthKit 404 makes no claim on it.
 
 ## 5. Full license texts
 
-### MIT License (acestep.cpp, acemusic.cpp, ggml, cpp-httplib, yyjson, Svelte, clsx, esm-env, devalue, ACE-Step 1.5, SynthKit 404)
+### MIT License (acestep.cpp, acemusic.cpp, HOT-Step-CPP, ggml, cpp-httplib, yyjson, Svelte, clsx, esm-env, devalue, ACE-Step 1.5, SynthKit 404)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this
 software and associated documentation files (the "Software"), to deal in the Software
@@ -224,7 +237,7 @@ CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA
 PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-### Apache License 2.0 (acemusic.cpp adapted reference code, AndroidX, Compose, Media3, Kotlin, kotlinx, OkHttp, Okio, Khronos headers, Qwen3-Embedding; with LLVM Exceptions for libc++)
+### Apache License 2.0 (acemusic.cpp adapted reference code, Hissyfilter reference code, AndroidX, Compose, Media3, Kotlin, kotlinx, OkHttp, Okio, Khronos headers, Qwen3-Embedding; with LLVM Exceptions for libc++)
 
 ```text
                                  Apache License

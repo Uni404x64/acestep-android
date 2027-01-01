@@ -129,7 +129,8 @@ object AddModelFetch {
                     val info = AddModel.parseRepoInfo(getText("https://huggingface.co/api/models/${paste.repo}"))
                     if (info.gated) throw FailureException(Failure.Gated)
                     val tree = AddModel.parseTree(getText("https://huggingface.co/api/models/${paste.repo}/tree/main?recursive=true"))
-                    val ggufs = tree.filter { it.path.lowercase().endsWith(".gguf") }
+                    // GGUFs, plus the official Hissyfilter release (a small safetensors file)
+                    val ggufs = tree.filter { it.path.lowercase().endsWith(".gguf") || GgufInfo.isHissyName(it.path.substringAfterLast('/')) }
                     if (ggufs.isEmpty()) throw FailureException(Failure.NoGguf)
                     val cands = ggufs.map { AddModel.Candidate(it.path, it.size, it.sha256, AddModel.resolveUrl(paste.repo, it.path)) }
                     val probed = probeAll(cands.map { it.url })
