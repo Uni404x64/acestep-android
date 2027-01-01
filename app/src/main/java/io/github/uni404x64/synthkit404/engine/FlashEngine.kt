@@ -62,18 +62,24 @@ object FlashEngine {
         if (s.noFlashAttention) add("--no-fa")
     }
 
-    /** The /synth body for one Create request. [seed] is already resolved (>= 0). */
+    /**
+     * The /synth body for one Create request. [seed] is already resolved (>= 0).
+     * Flash reads what its own app sends: a caption written as a description
+     * (not ACE-Step's comma list of tags in front), lyrics where empty means an
+     * instrumental, the key spelled as its plan writes it ("B♭ major"), and its
+     * own step count (ACE-Step's Tune steps don't carry over; 0 = engine default).
+     */
     fun request(req: CreateRequest, s: EngineSettings, seed: Long): JsonObject = buildJsonObject {
-        put("caption", req.caption)
-        put("lyrics", req.lyrics)
+        put("caption", caption(req))
+        put("lyrics", lyrics(req.lyrics))
         if (req.durationSec > 0) put("duration", req.durationSec.coerceIn(10, 600).toDouble())
         if (req.bpm > 0) put("bpm", req.bpm.coerceIn(30, 300).toDouble())
-        if (req.keyScale.isNotBlank()) put("keyscale", req.keyScale)
+        if (req.keyScale.isNotBlank()) put("keyscale", keyScale(req.keyScale))
         if (req.timeSignature.isNotBlank()) put("timesignature", req.timeSignature.substringBefore('/').trim())
         if (req.vocalLanguage.isNotBlank() && req.vocalLanguage != "unknown") put("language", req.vocalLanguage)
         put("seed", seed)
         put("lm_seed", if (s.flashLmSeed >= 0) s.flashLmSeed else seed)
-        if (req.steps > 0) put("steps", req.steps.coerceIn(1, 100))
+        if (s.flashSteps > 0) put("steps", s.flashSteps.coerceIn(1, 100))
         put("abc", s.flashAbc)
         put("redo", s.flashRedo)
         put("output_format", if (req.format == "wav16") "wav16" else "mp3")
@@ -92,6 +98,40 @@ object FlashEngine {
             hissyStrength?.let { put("hissyfilter_strength", it) }
         },
     )
+
+    /** "Bb major" -> "B♭ major" (any flat root), the spelling Flash's plan writes. Sharps stay "#". */
+    fun keyScale(k: String): String =
+        Regex("""^\s*([A-Ga-g])[b\u266D](?=\s|$)""").replace(k.trim()) { it.groupValues[1].uppercase() + "\u266D" }
+
+    /** Lyrics as Flash reads them: no sung line (blank or "[Instrumental]") is sent as "", an instrumental. */
+    fun lyrics(l: String): String = l.trim().let { if (it.isEmpty() || it.equals("[Instrumental]", ignoreCase = true)) "" else l }
+
+    private val META_TAG = Regex(
+        """^(\d{2,3}\s*bpm|bpm\s*\d{2,3}|[A-Ga-g][#b\u266D\u266F]?\s*(major|minor|maj|min|m)|\d{1,2}\s*/\s*\d{1,2}(\s*time)?)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * The caption Flash gets: the description first, as written, then the
+     * tags it doesn't already say, as one short list. Tags that only repeat a
+     * field the request already carries (tempo, key, metre) are left out.
+     * Without a description the tags alone are the caption; with neither, an
+     * instrumental is captioned "instrumental" as on ACE-Step.
+     */
+    fun caption(req: CreateRequest): String {
+        if (req.uiPrompt.isBlank() && req.uiTags.isEmpty()) return req.caption.trim()
+        val prompt = req.uiPrompt.trim().replace(Regex("""\s+"""), " ").trim(',', ' ')
+        val said = prompt.lowercase()
+        val tags = req.uiTags.map { it.trim().trim(',') }.filter { it.isNotEmpty() && !META_TAG.matches(it) }
+            .distinctBy { it.lowercase() }.filterNot { said.contains(it.lowercase()) }
+        val list = tags.joinToString(", ")
+        return when {
+            prompt.isEmpty() && list.isEmpty() -> if (lyrics(req.lyrics).isEmpty()) "instrumental" else ""
+            prompt.isEmpty() -> list
+            list.isEmpty() -> prompt
+            else -> prompt + (if (prompt.last() in ".!?") " " else ". ") + list.replaceFirstChar { it.uppercase() } + "."
+        }
+    }
 
     fun str(o: JsonObject?, k: String): String = (o?.get(k) as? JsonPrimitive)?.contentOrNull.orEmpty()
 

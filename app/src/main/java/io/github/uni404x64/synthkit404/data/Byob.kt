@@ -50,6 +50,25 @@ ACE-Step 1.5 input. One json code block (default: 1 track). Only output multiple
 New track: all fields. Edit: changed fields only. The last five accept null = engine picks.
 """.trim()
 
+    // ACE Music Flash reads a described caption and lyrics where "" means an instrumental, and it
+    // sounds cleaner with few tags (Uni's S25 test, 2027-01-01). Same JSON fields, so the applier is shared.
+    private val FLASH_SYSTEM_PROMPT = """
+ACE Music Flash input. One json code block (default: 1 track). Only output multiple blocks (up to 5) if I explicitly ask for a batch or multiple tracks.
+
+"title": the song's name, a few words; required on every new track
+"test_label": name shown in the Batch list and the paste report
+"prompt": the sound in 1-2 concrete sentences (genre, mood, instruments, voice), or a short tag list
+"tags": [strings], optional, 0-3 at most; added after the prompt. Fewer tags sound cleaner
+"lyrics": section markers like [Verse 1 - short arrangement note], [Chorus - full band]; "" = instrumental (Flash doesn't write lyrics)
+"audio_duration": 15-240 seconds
+"bpm": 30-300
+"key_scale": "<A-G, optional # or b> <major|minor>"
+"time_signature": "2/4", "3/4", "4/4", "6/8"
+"vocal_language": en, ja, ko, es, fr, de, zh, pt, ru (51 codes in all)
+
+New track: all fields. Edit: changed fields only. The last five accept null = engine picks.
+""".trim()
+
     private const val STATE_HEADER = "\n\nCurrent track:\n"
 
     private const val FINAL_LINE = ""
@@ -62,9 +81,9 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
      * appendix (EngineByob.appendix), present only while "Allow engine
      * overrides in BYOB" is on in Phone → Engine.
      */
-    fun prompt(includeSettings: Boolean, ws: Workspace, engine: String? = null): String {
+    fun prompt(includeSettings: Boolean, ws: Workspace, engine: String? = null, flash: Boolean = false): String {
         val state = if (includeSettings) STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(ws)) else ""
-        return SYSTEM_PROMPT + state + engine.orEmpty() + FINAL_LINE
+        return (if (flash) FLASH_SYSTEM_PROMPT else SYSTEM_PROMPT) + state + engine.orEmpty() + FINAL_LINE
     }
 
     /** Creative fields only, with real JSON types (null = auto). No engine fields. */

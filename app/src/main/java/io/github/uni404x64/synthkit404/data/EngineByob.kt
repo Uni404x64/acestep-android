@@ -91,8 +91,8 @@ ENGINE FIELDS (inside "engine"):
             if (opts.lmModels.isNotEmpty()) append("- \"lm_model\": one of ${opts.lmModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
         }
         val flash = if (!opts.flash) "" else buildString {
-            append("- \"engine_type\": \"acestep\" (ACE-Step 1.5, built in) or \"acemusic\" (ACE Music Flash via acemusic.cpp). Flash is text + lyrics to music only, its LM writes 25 music codes per second, and the fields below apply to it; vae_chunk / vae_overlap set the tiles of whichever engine is in use (Flash default 64 / 16, keep the overlap at 16 or more).\n")
-            append("- Flash only: \"low_vram\" (bool, one model resident at a time), \"lm_device\" (\"same\" | \"cpu\"), \"decoder_device\" (\"cpu\" | \"same\"; the decoder is sin-heavy, CPU is the default), \"abc\" (bool, the LM writes an ABC score first), \"redo\" (12, 16 or 32), \"lm_seed\" (int, -1 = same as seed).\n")
+            append("- \"engine_type\": \"acestep\" (ACE-Step 1.5, built in) or \"acemusic\" (ACE Music Flash via acemusic.cpp). Flash is text + lyrics to music only, its LM writes 25 music codes per second, and the fields below apply to it; vae_chunk / vae_overlap set the tiles of whichever engine is in use (Flash default 96 / 16, keep the overlap at 16 or more).\n")
+            append("- Flash only: \"low_vram\" (bool, one model resident at a time), \"lm_device\" (\"same\" | \"cpu\"), \"decoder_device\" (\"cpu\" | \"same\"; the decoder is sin-heavy, CPU is the default), \"abc\" (bool, the LM writes an ABC score first), \"redo\" (12, 16 or 32), \"lm_seed\" (int, -1 = same as seed), \"flash_steps\" (int, 0 = the engine's default; ACE-Step's inference_steps don't apply to Flash).\n")
             if (opts.flashLm.isNotEmpty()) append("- \"flash_lm_model\": one of ${opts.flashLm.joinToString(", ") { "\"$it\"" }}.\n")
             if (opts.flashDit.isNotEmpty()) append("- \"flash_dit_model\": one of ${opts.flashDit.joinToString(", ") { "\"$it\"" }}.\n")
             if (opts.flashDecoder.isNotEmpty()) append("- \"flash_decoder_model\": one of ${opts.flashDecoder.joinToString(", ") { "\"$it\"" }}.\n")
@@ -131,6 +131,7 @@ ENGINE FIELDS (inside "engine"):
             put("abc", s.flashAbc)
             put("redo", s.flashRedo)
             put("lm_seed", s.flashLmSeed)
+            put("flash_steps", s.flashSteps)
             put("flash_lm_model", s.flashLm)
             put("flash_dit_model", s.flashDit)
             put("flash_decoder_model", s.flashDecoder)
@@ -143,7 +144,7 @@ ENGINE FIELDS (inside "engine"):
         "nofa", "clampfp16", "nobatchcfg", "hexagonprecision", "precision", "hexagonpowermode", "powermode",
         "hexagonhostbuf", "hostbuf", "hexagonopfilter", "opfilter", "extraenv", "env", "ditmodel", "lmmodel", "reset",
         "enginetype", "lowvram", "lmdevice", "decoderdevice", "flashlmmodel", "flashditmodel", "flashdecodermodel",
-        "lmseed", "abc", "redo", "hissyfilterstrength",
+        "lmseed", "abc", "redo", "hissyfilterstrength", "flashsteps",
     )
 
     fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
@@ -233,6 +234,7 @@ ENGINE FIELDS (inside "engine"):
         device(arrayOf("lm_device")) { s = s.copy(flashLmDevice = it) }
         device(arrayOf("decoder_device")) { s = s.copy(flashDecoderDevice = it) }
         prim("redo")?.let { p -> int(p)?.takeIf { it in setOf(12, 16, 32) }?.let { s = s.copy(flashRedo = it) } ?: run { ignored += "redo (12, 16 or 32)" } }
+        prim("flash_steps")?.let { p -> int(p)?.let { s = s.copy(flashSteps = it.coerceIn(0, 50)) } ?: run { ignored += "flash_steps (0 to 50)" } }
         prim("hissyfilter_strength")?.let { p ->
             str(p).toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
                 s = s.copy(flashHissyStrength = (Math.round(it.coerceIn(0.0, HISSY_MAX.toDouble()) * 100.0) / 100.0).toFloat())
@@ -316,6 +318,7 @@ ENGINE FIELDS (inside "engine"):
         if (a.flashLm != b.flashLm) add("Flash LM ${b.flashLm.ifEmpty { "auto" }}")
         if (a.flashDit != b.flashDit) add("Flash DiT ${b.flashDit.ifEmpty { "auto" }}")
         if (a.flashDecoder != b.flashDecoder) add("Flash decoder ${b.flashDecoder.ifEmpty { "auto" }}")
+        if (a.flashSteps != b.flashSteps) add("Flash steps ${if (b.flashSteps <= 0) "auto" else b.flashSteps.toString()}")
         if (a.flashHissyStrength != b.flashHissyStrength) add("de-hiss ${if (b.flashHissyStrength <= 0f) "off" else "%.2f".format(b.flashHissyStrength)}")
     }
 

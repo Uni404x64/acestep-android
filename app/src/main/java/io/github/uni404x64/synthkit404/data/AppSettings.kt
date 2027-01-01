@@ -62,6 +62,8 @@ data class EngineSettings(
     val flashRedo: Int = 16,
     /** LM token seed; -1 = the same as the song's seed. */
     val flashLmSeed: Long = -1,
+    /** Flash's own DiT step count; 0 = leave it to the engine (ACE-Step's Tune steps don't carry over). */
+    val flashSteps: Int = 0,
     /** Hissyfilter weights in the model folder ("" = the first one found; none = off). */
     val flashHissy: String = "",
     /** De-hiss strength, 0 (off) to 1.5; 1 is the release's. Sent with each Flash request. */
@@ -153,6 +155,7 @@ class AppSettings(context: Context) {
             flashAbc = prefs.getBoolean("flash_abc", d.flashAbc),
             flashRedo = prefs.getInt("flash_redo", d.flashRedo).takeIf { it in setOf(12, 16, 32) } ?: d.flashRedo,
             flashLmSeed = prefs.getLong("flash_lm_seed", d.flashLmSeed),
+            flashSteps = prefs.getInt("flash_steps", d.flashSteps).coerceIn(0, 100),
             flashHissy = prefs.getString("flash_hissy", "") ?: "",
             flashHissyStrength = prefs.getFloat("flash_hissy_strength", d.flashHissyStrength)
                 .takeIf { it.isFinite() }?.coerceIn(0f, HISSY_MAX) ?: d.flashHissyStrength,
@@ -216,6 +219,7 @@ class AppSettings(context: Context) {
             .putBoolean("flash_abc", s.flashAbc)
             .putInt("flash_redo", s.flashRedo)
             .putLong("flash_lm_seed", s.flashLmSeed)
+            .putInt("flash_steps", s.flashSteps)
             .putString("flash_hissy", s.flashHissy)
             .putFloat("flash_hissy_strength", s.flashHissyStrength)
             .putInt("settings_version", SETTINGS_VERSION)

@@ -323,7 +323,12 @@ fun WorkspaceCard(
                 OutlinedTextField(
                     value = ws.prompt,
                     onValueChange = { v -> app.workspace.update { it.copy(prompt = v) } },
-                    placeholder = { Text("Style, vibe, instruments. Your tags go in front automatically.") },
+                    placeholder = {
+                        Text(
+                            if (flashOn) "A sentence or two: genre, mood, instruments, voice. A few tags is plenty."
+                            else "Style, vibe, instruments. Your tags go in front automatically.",
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     colors = glassFieldColors(),
@@ -362,7 +367,8 @@ fun WorkspaceCard(
                     onValueChange = { v -> app.workspace.update { it.copy(lyrics = v) } },
                     placeholder = {
                         Text(
-                            if (ws.mode == "text2music") "Leave empty and the app writes them."
+                            if (flashOn) "Leave empty for an instrumental. Sections like [Verse 1 - soft piano]."
+                            else if (ws.mode == "text2music") "Leave empty and the app writes them."
                             else "Lyrics for the new take, used as written.",
                         )
                     },

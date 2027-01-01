@@ -49,7 +49,7 @@ class FlashTest {
     @Test fun requestUsesAmServerFieldNames() {
         val req = CreateRequest(caption = "synth pop", lyrics = "[verse]\nla", durationSec = 60, bpm = 120,
             keyScale = "A minor", timeSignature = "4/4", vocalLanguage = "en", steps = 8, format = "wav16")
-        val o = FlashEngine.request(req, EngineSettings(flashAbc = true), 404)
+        val o = FlashEngine.request(req, EngineSettings(flashAbc = true, flashSteps = 8), 404)
         assertEquals("en", o["language"]!!.jsonPrimitive.content)
         assertNull(o["vocal_language"]); assertNull(o["inference_steps"])
         assertEquals(8, o["steps"]!!.jsonPrimitive.content.toInt())
@@ -165,5 +165,52 @@ class FlashTest {
         assertTrue(apply("\"loud\"").ignored.any { it.startsWith("hissyfilter_strength") })
         assertTrue(EngineByob.appendix(EngineSettings(), opts).contains("hissyfilter_strength"))
         assertFalse(EngineByob.appendix(EngineSettings(), opts.copy(flashHissy = emptyList())).contains("hissyfilter_strength"))
+    }
+
+    @Test fun flashSpellsFlatKeysAsItsPlanDoes() {
+        assertEquals("B\u266D major", FlashEngine.keyScale("Bb major"))
+        assertEquals("E\u266D minor", FlashEngine.keyScale("Eb minor"))
+        assertEquals("A\u266D major", FlashEngine.keyScale("Ab major"))
+        assertEquals("B\u266D major", FlashEngine.keyScale("bb major"))
+        assertEquals("B\u266D major", FlashEngine.keyScale("B\u266D major"))
+        assertEquals("F# minor", FlashEngine.keyScale("F# minor"))
+        assertEquals("B major", FlashEngine.keyScale("B major"))
+        val o = FlashEngine.request(CreateRequest(caption = "x", lyrics = "", keyScale = "Bb major"), EngineSettings(), 1)
+        assertEquals("B\u266D major", o["keyscale"]!!.jsonPrimitive.content)
+        // ACE-Step's own request still carries "Bb": the workspace value is untouched.
+        assertEquals("Bb major", CreateRequest(caption = "x", lyrics = "", keyScale = "Bb major").keyScale)
+    }
+
+    @Test fun flashKeepsItsOwnSteps() {
+        val req = CreateRequest(caption = "x", lyrics = "", steps = 32)
+        assertNull(FlashEngine.request(req, EngineSettings(), 1)["steps"])
+        assertEquals(20, FlashEngine.request(req, EngineSettings(flashSteps = 20), 1)["steps"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test fun emptyLyricsMeanInstrumentalOnFlash() {
+        fun lyricsOf(l: String) = FlashEngine.request(CreateRequest(caption = "x", lyrics = l), EngineSettings(), 1)["lyrics"]!!.jsonPrimitive.content
+        assertEquals("", lyricsOf(""))
+        assertEquals("", lyricsOf(" [Instrumental] "))
+        assertEquals("[Verse 1 - soft piano]\nla", lyricsOf("[Verse 1 - soft piano]\nla"))
+        assertEquals("instrumental", FlashEngine.caption(CreateRequest(caption = "instrumental", lyrics = "", uiPrompt = " ", uiTags = listOf("120 bpm"))))
+    }
+
+    @Test fun flashCaptionIsTheDescriptionThenFewTags() {
+        fun cap(prompt: String, tags: List<String>) = FlashEngine.caption(CreateRequest(caption = (tags + prompt).joinToString(", "), lyrics = "la", uiPrompt = prompt, uiTags = tags))
+        assertEquals("Dreamy synth pop with a warm bass line", cap(" Dreamy synth pop   with a warm bass line, ", emptyList()))
+        assertEquals("Dreamy synth pop. Female vocal.", cap("Dreamy synth pop", listOf("female vocal", "Synth Pop", "female vocal")))
+        assertEquals("Lo-fi beat! Vinyl crackle, piano.", cap("Lo-fi beat!", listOf("vinyl crackle", "piano", "90 bpm", "A minor", "4/4")))
+        assertEquals("female vocal, piano", cap("", listOf("female vocal", "piano")))
+        // a request with no UI fields (older callers) keeps its caption
+        assertEquals("synth pop", FlashEngine.caption(CreateRequest(caption = "synth pop", lyrics = "")))
+    }
+
+    @Test fun flashByobPromptIsFlashsOwn() {
+        val ws = Workspace()
+        assertTrue(Byob.prompt(false, ws, flash = true).startsWith("ACE Music Flash input."))
+        assertTrue(Byob.prompt(false, ws, flash = true).contains("[Verse 1 - short arrangement note]"))
+        assertTrue(Byob.prompt(false, ws, flash = true).contains("\"\" = instrumental"))
+        assertTrue(Byob.prompt(false, ws).startsWith("ACE-Step 1.5 input."))
+        assertTrue(Byob.prompt(false, ws).contains("\"\" = the planner writes them"))
     }
 }

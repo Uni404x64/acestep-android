@@ -89,7 +89,7 @@ fun ByobSheet(onClose: () -> Unit) {
                 if (copied) "✅ COPIED" else "📋 Copy AI Prompt",
                 onClick = {
                     val engine = if (ui.byobEngine) EngineByob.appendix(app.settings.value, engineByobOptions(context)) else null
-                    copyPlain(context, Byob.prompt(ui.byobIncludeSettings, app.workspace.value, engine))
+                    copyPlain(context, Byob.prompt(ui.byobIncludeSettings, app.workspace.value, engine, flash = app.settings.value.isFlash))
                     copiedTick++
                     Toast.makeText(context, "📋 Copied! Go paste this into your AI.", Toast.LENGTH_SHORT).show()
                 },

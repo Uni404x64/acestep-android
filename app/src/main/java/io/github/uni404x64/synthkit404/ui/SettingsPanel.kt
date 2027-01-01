@@ -107,7 +107,10 @@ private fun TuneScreen() {
             Text("Used for your next song", color = p.text2, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Box(
                 Modifier.defaultMinSize(minHeight = 44.dp).clip(RoundedCornerShape(10.dp))
-                    .clickable { app.workspace.updateGen { GenSettings() } }.padding(horizontal = 10.dp),
+                    .clickable {
+                        app.workspace.updateGen { GenSettings() }
+                        if (flashOn) app.settings.update { it.copy(flashSteps = 0) }
+                    }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) { Text("Reset to Auto", color = p.accent, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
         }
@@ -140,7 +143,7 @@ private fun TuneScreen() {
         // Everything else: rows that open their controls.
         val adapterLabel = ws.adapter.ifBlank { "None" }.removeSuffix(".safetensors")
         val seedLabel = if (g.seed.trim() == "-1" || g.seed.isBlank()) "Random" else g.seed.trim()
-        val knobsCustom = g.steps.isNotBlank() || g.shift.isNotBlank() || g.guidance.isNotBlank() ||
+        val knobsCustom = if (flashOn) es.flashSteps > 0 else g.steps.isNotBlank() || g.shift.isNotBlank() || g.guidance.isNotBlank() ||
             g.lmTopK.isNotBlank() || g != g.copy(lmTemperature = "0.85", lmCfg = "2.0", lmTopP = "0.9")
         GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
             NavRow("Key and time signature",
@@ -174,7 +177,7 @@ private fun TuneScreen() {
             }
             RowDivider()
             NavRow("Nerd knobs", if (knobsCustom) "Custom" else "Auto",
-                detail = "Steps, shift, guidance, creativity, Top-P, Top-K") { sheet = TuneSheet.KNOBS }
+                detail = if (flashOn) "Flash steps" else "Steps, shift, guidance, creativity, Top-P, Top-K") { sheet = TuneSheet.KNOBS }
         }
         Hint("Reset to Auto changes only this tab: your description, lyrics and tags stay. Changes apply to the next song.")
         Spacer(Modifier.height(8.dp))
@@ -248,7 +251,16 @@ private fun TuneScreen() {
                         Pill("WAV (lossless)", g.format != "mp3", { set { it.copy(format = "wav16") } })
                     }
                 }
-                TuneSheet.KNOBS -> {
+                TuneSheet.KNOBS -> if (flashOn) {
+                    // Flash has its own step count; ACE-Step's steps, shift, guidance and planner knobs don't apply.
+                    val fs = es.flashSteps.takeIf { it > 0 }
+                    AutoSliderRow("Denoising steps (Flash)", fs?.toString() ?: "Auto (engine default)",
+                        (fs ?: 16).toFloat(), 1f..50f, 1f, isAuto = fs == null,
+                        onAuto = { app.settings.update { it.copy(flashSteps = 0) } }) { v ->
+                        app.settings.update { it.copy(flashSteps = v.roundToInt().coerceIn(1, 50)) }
+                    }
+                    Hint("Auto leaves it to the Flash engine. ACE-Step keeps its own steps.")
+                } else {
                     Hint("Sound model: " + (if (dit.isBlank()) "first DiT found" else dit.removeSuffix(".gguf") + if (turbo) " (turbo)" else ""))
                     val steps = g.steps.trim().toFloatOrNull()?.takeIf { it > 0f }
                     AutoSliderRow("Denoising steps", steps?.roundToInt()?.toString() ?: "Auto (${if (turbo) 8 else 32})",
