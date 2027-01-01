@@ -87,3 +87,13 @@ device fails or the output is not finite. `hissyfilter_strength` in the `/synth`
 strength, time per chunk and total. `ACE_HISSYFILTER_CPU=1` in the Engine debug field skips
 the NPU, for timing and NPU-vs-CPU checks. The STFT uses a small radix-2 FFT of its own in
 place of pocketfft.
+
+## 0010-faster-save.patch
+
+Since 0008 the de-hiss, the master and the encoder all wait for the whole song, which the
+app showed as one long "Saving the file". The master's limiter now runs each channel's 1 s
+blocks on every core (same output bit for bit). On the CPU the Hissyfilter uses 6 s chunks:
+each chunk shares 2 s with its neighbours, so a 3 s chunk moves on by 1 s and a 6 s chunk by
+4 s, half the work for the same output. The device keeps 3 s. `ACE_HISSYFILTER_CHUNK=<seconds>`
+(3 to 60) sets both. `[Save] de-hissing`, `[Save] mastering`, `[Save] encoding` and
+`[Hissyfilter] chunk i/N` lines let the app show which step the song is on.

@@ -1,0 +1,244 @@
+SynthKit 404: a faster, visible end of the song.
+
+Since 0008 every step after the decoder waits for the whole song: the Hissyfilter,
+the listening master and the encoder. The master's 4x limiter now splits each
+channel into its 1 s blocks across every core (same output bit for bit, about 2x
+on 4 cores). On the CPU the Hissyfilter runs 6 s chunks instead of 3 s: each chunk
+shares 2 s with its neighbours, so this halves the work for the same output
+(350 dB against one pass); the device keeps 3 s. ACE_HISSYFILTER_CHUNK=<seconds>
+sets both. New lines for the app: [Save] de-hissing / mastering / encoding, and
+[Hissyfilter] chunk i/N with the time so far. [Master] now ends with its time.
+
+diff --git a/src/hissyfilter.h b/src/hissyfilter.h
+index 079a78f..ea320ec 100644
+--- a/src/hissyfilter.h
++++ b/src/hissyfilter.h
+@@ -32,8 +32,22 @@
+ #include <thread>
+ #include <vector>
+ 
+-// Seconds of audio per graph run: about 350 MB of activations at 3 s
+-static const float HISSY_CHUNK_SECONDS = 3.0f;
++// Seconds of audio per graph run: about 350 MB of activations at 3 s. Each chunk also carries 2 s it
++// shares with its neighbours, so a 3 s chunk moves on by 1 s and a 6 s chunk by 4 s: on the CPU the
++// longer chunk does half the work for the same output (the network sees 0.64 s each side, the
++// overlap keeps 0.75 s). ACE_HISSYFILTER_CHUNK=<seconds> sets both.
++static const float HISSY_CHUNK_SECONDS     = 3.0f;
++static const float HISSY_CPU_CHUNK_SECONDS = 6.0f;
++
++static float hissy_chunk_seconds(bool device) {
++    if (const char * env = getenv("ACE_HISSYFILTER_CHUNK")) {
++        const float v = (float) atof(env);
++        if (v >= 3.0f && v <= 60.0f) {
++            return v;
++        }
++    }
++    return device ? HISSY_CHUNK_SECONDS : HISSY_CPU_CHUNK_SECONDS;
++}
+ // The strength range the app offers: 1 is the release, 0 leaves the audio as it is
+ static const float HISSY_STRENGTH_MAX  = 1.5f;
+ 
+@@ -103,6 +117,7 @@ struct HissyReport {
+     size_t      compute_bytes = 0;
+     float       peak_in = 0.0f, peak_out = 0.0f;
+     double      seconds = 0.0;
++    float       chunk_seconds = 0.0f;
+     std::string backend;  // where the network ran
+     std::string fallback; // why the device was left, empty when it was not
+ };
+@@ -677,6 +692,14 @@ static bool hissy_apply(Hissyfilter * h, const float * planar, int n, float stre
+     for (int i = 0; i < f; i++) {
+         ramp[i] = (float) i / (float) (f - 1);
+     }
++    int total = 0;  // the same walk as below, for the progress lines
++    for (int start = 0; start < n; start += c - o) {
++        total++;
++        if (std::min(n, start + c) == n) {
++            break;
++        }
++    }
++    const auto began = std::chrono::steady_clock::now();
+     for (int start = 0; start < n; start += c - o) {
+         if (cancelled && cancelled(cancel_data)) {
+             err = "cancelled";
+@@ -697,6 +720,9 @@ static bool hissy_apply(Hissyfilter * h, const float * planar, int n, float stre
+         if (!hissy_pass(h, chunk.data(), len, strength, part.data(), report, err)) {
+             return false;
+         }
++        // SynthKit 404: the app shows these while the song is being saved
++        fprintf(stderr, "[Hissyfilter] chunk %d/%d, %.1f s\n", report.chunks, total,
++                std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+         std::vector<float> w(len, 1.0f);
+         if (s > 0) {
+             std::fill(w.begin(), w.begin() + m, 0.0f);
+@@ -731,13 +757,14 @@ static bool hissy_try(const HissyWeights & w, BackendLane lane, const float * pl
+     bool        ok = hissy_load(&h, w, lane, err);
+     report.backend = h.backends.backend ? ggml_backend_name(h.backends.backend) : "none";
+     report.chunks  = 0;
++    const bool device = h.backends.backend && h.backends.backend != h.backends.cpu_backend;
+     if (ok) {
+         out.assign(2 * (size_t) n, 0.0f);
+-        ok = hissy_apply(&h, planar, n, strength, HISSY_CHUNK_SECONDS, out.data(), report, err, cancelled,
++        report.chunk_seconds = hissy_chunk_seconds(device);
++        ok = hissy_apply(&h, planar, n, strength, report.chunk_seconds, out.data(), report, err, cancelled,
+                          cancel_data);
+     }
+     report.compute_bytes = h.compute_bytes;
+-    const bool device    = h.backends.backend && h.backends.backend != h.backends.cpu_backend;
+     hissy_free(&h);
+     if (!ok && !device) {
+         report.backend = "CPU";
+diff --git a/src/master.h b/src/master.h
+index 6628201..3479775 100644
+--- a/src/master.h
++++ b/src/master.h
+@@ -5,6 +5,7 @@
+ // passes -2 dBFS with a 4x oversampled exponential knee.
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -107,41 +108,62 @@ static size_t master_knee(std::vector<float> & x, float gain) {
+     }
+     const size_t       n = x.size(), step = (size_t) MASTER_RATE;
+     const size_t       pad = MASTER_HALF / MASTER_OVERSAMPLE + 1 + REACH;
+-    std::vector<float> in(n + 2 * pad, 0.0f), up;
++    std::vector<float> in(n + 2 * pad, 0.0f);
+     for (size_t i = 0; i < n; i++) {
+         in[i + pad] = x[i] * gain;
+     }
+-    size_t rounded = 0;
+-    for (size_t start = 0; start < n; start += step) {
+-        // oversampled positions 4 * (start - lead) up to 4 * (stop + lead)
+-        const size_t stop = std::min(n, start + step), lead = pad - REACH;
+-        const size_t rows = stop - start + 2 * lead;
+-        up.resize(rows * MASTER_OVERSAMPLE);
+-        for (size_t r = 0; r < rows; r++) {
+-            const float * src = in.data() + start + r;  // in[] index of sample (start - lead + r) - REACH
+-            for (int p = 0; p < MASTER_OVERSAMPLE; p++) {
+-                float v = 0.0f;
+-                for (int j = 0; j < WIDTH; j++) {
+-                    v += src[j] * taps[p][j];
+-                }
+-                // scipy's output ends with the song: nothing before its first or after its last value
+-                const bool inside = start + r >= lead && start + r - lead < n;
+-                const float m     = fabsf(v);
+-                if (m > knee) {
+-                    v = copysignf(threshold - room * expf(-(m - knee) / room), v);
+-                    rounded += inside && r >= lead && r < rows - lead;
++    // SynthKit 404: the 1 s blocks read only in[], so they run on every core
++    const size_t        blocks  = (n + step - 1) / step;
++    const int           threads = (int) std::max((size_t) 1, std::min(blocks, (size_t) std::max(1u, std::thread::hardware_concurrency())));
++    std::vector<size_t> counts((size_t) threads, 0);
++    auto                work = [&](int t) {
++        std::vector<float> up;
++        size_t             rounded = 0;
++        for (size_t b = (size_t) t; b < blocks; b += (size_t) threads) {
++            const size_t start = b * step;
++            // oversampled positions 4 * (start - lead) up to 4 * (stop + lead)
++            const size_t stop = std::min(n, start + step), lead = pad - REACH;
++            const size_t rows = stop - start + 2 * lead;
++            up.resize(rows * MASTER_OVERSAMPLE);
++            for (size_t r = 0; r < rows; r++) {
++                const float * src = in.data() + start + r;  // in[] index of sample (start - lead + r) - REACH
++                for (int p = 0; p < MASTER_OVERSAMPLE; p++) {
++                    float v = 0.0f;
++                    for (int j = 0; j < WIDTH; j++) {
++                        v += src[j] * taps[p][j];
++                    }
++                    // scipy's output ends with the song: nothing before its first or after its last value
++                    const bool inside = start + r >= lead && start + r - lead < n;
++                    const float m     = fabsf(v);
++                    if (m > knee) {
++                        v = copysignf(threshold - room * expf(-(m - knee) / room), v);
++                        rounded += inside && r >= lead && r < rows - lead;
++                    }
++                    up[r * MASTER_OVERSAMPLE + (size_t) p] = inside ? v : 0.0f;
+                 }
+-                up[r * MASTER_OVERSAMPLE + (size_t) p] = inside ? v : 0.0f;
+             }
+-        }
+-        for (size_t i = start; i < stop; i++) {
+-            const float * src = up.data() + (i - start + lead) * MASTER_OVERSAMPLE - MASTER_HALF;
+-            float         v   = 0.0f;
+-            for (int j = 0; j < MASTER_TAPS; j++) {
+-                v += src[j] * fir[j];
++            for (size_t i = start; i < stop; i++) {
++                const float * src = up.data() + (i - start + lead) * MASTER_OVERSAMPLE - MASTER_HALF;
++                float         v   = 0.0f;
++                for (int j = 0; j < MASTER_TAPS; j++) {
++                    v += src[j] * fir[j];
++                }
++                x[i] = std::max(-1.0f, std::min(1.0f, v));
+             }
+-            x[i] = std::max(-1.0f, std::min(1.0f, v));
+         }
++        counts[(size_t) t] = rounded;
++    };
++    std::vector<std::thread> pool;
++    for (int t = 1; t < threads; t++) {
++        pool.emplace_back(work, t);
++    }
++    work(0);
++    for (std::thread & t : pool) {
++        t.join();
++    }
++    size_t rounded = 0;
++    for (size_t c : counts) {
++        rounded += c;
+     }
+     return rounded;
+ }
+@@ -168,11 +190,12 @@ static void master_song(std::vector<float> side[2]) {
+     const float  before = master_peak(side);
+     const double gain   = master_gain(side);
+     size_t       rounded[2] = {};
+-    std::thread  right([&]() { rounded[1] = master_knee(side[1], (float) gain); });
+-    rounded[0] = master_knee(side[0], (float) gain);
+-    right.join();
++    const auto   started    = std::chrono::steady_clock::now();
++    rounded[0]              = master_knee(side[0], (float) gain);  // each channel on every core
++    rounded[1]              = master_knee(side[1], (float) gain);
++    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+     const double total = (double) std::max(side[0].size(), (size_t) 1) * 2 * MASTER_OVERSAMPLE;
+-    fprintf(stderr, "[Master] decoder peak %.3f, gain %+.1f dB to %.0f LUFS, peak %.3f, %.3f%% rounded by the limiter\n",
++    fprintf(stderr, "[Master] decoder peak %.3f, gain %+.1f dB to %.0f LUFS, peak %.3f, %.3f%% rounded by the limiter, %.1f s\n",
+             (double) before, 20.0 * log10(gain), MASTER_LUFS, (double) master_peak(side),
+-            100.0 * (double) (rounded[0] + rounded[1]) / total);
++            100.0 * (double) (rounded[0] + rounded[1]) / total, took);
+ }
+diff --git a/tools/am-server.cpp b/tools/am-server.cpp
+index 4914660..0918440 100644
+--- a/tools/am-server.cpp
++++ b/tools/am-server.cpp
+@@ -627,6 +627,7 @@ static void job_close_audio(Job * job) {
+         }
+         // SynthKit 404: Hissyfilter, after the decoder has left the store and before the master
+         if (job_dehiss(job) && !job->cancel.load()) {
++            fprintf(stderr, "[Save] de-hissing\n");
+             const size_t       n = track.pcm[0].size();
+             std::vector<float> planar(track.pcm[0]);
+             planar.insert(planar.end(), track.pcm[1].begin(), track.pcm[1].end());
+@@ -640,16 +641,19 @@ static void job_close_audio(Job * job) {
+                         "[Hissyfilter] %s%s, strength %.2f, %d chunks of %.0f s, %.2f s per chunk, %.1f s total, peak "
+                         "%.3f to %.3f\n",
+                         report.backend.c_str(), report.fallback.empty() ? "" : " (device failed)",
+-                        (double) job->hissy_strength, report.chunks, (double) HISSY_CHUNK_SECONDS,
++                        (double) job->hissy_strength, report.chunks, (double) report.chunk_seconds,
+                         report.chunks ? report.seconds / report.chunks : 0.0, report.seconds, (double) report.peak_in,
+                         (double) report.peak_out);
+             } else {
+                 fprintf(stderr, "[Hissyfilter] skipped, the song is kept as decoded: %s\n", err.c_str());
+             }
+         }
++        // SynthKit 404: one line per end step, so the app can say which one the song waits on
+         if (master_enabled()) {
++            fprintf(stderr, "[Save] mastering %.1f s of audio\n", (double) track.pcm[0].size() / AUDIO_DECODER_SAMPLE_RATE);
+             master_song(track.pcm);
+         }
++        fprintf(stderr, "[Save] encoding\n");
+         std::string bytes;
+         audio_stream_feed(&track.encoder, track.pcm[0].data(), track.pcm[1].data(), track.pcm[0].size(), &bytes);
+         for (std::vector<float> & side : track.pcm) {

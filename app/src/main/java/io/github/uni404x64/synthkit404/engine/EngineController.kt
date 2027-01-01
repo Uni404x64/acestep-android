@@ -410,6 +410,7 @@ class EngineController(
     private val flashLoad = Regex("""\[Load] (\w+) backend: (\S+) \(CPU threads: \d+(, ACE_CPU_STAGES)?""")
     private val flashDecBackend = Regex("""\[AudioDecoder] Backend: ([^,]+)""")
     private val flashChunk = Regex("""\[AudioDecoder] Chunk (\d+)/(\d+): frames (\d+) to (\d+) of (\d+)""")
+    private val flashHissyChunk = Regex("""\[Hissyfilter] chunk (\d+)/(\d+)""")
 
     private fun onLine(raw: String) {
         appendLog(raw)
@@ -452,6 +453,23 @@ class EngineController(
                 return
             }
             if (raw.contains("[Pipeline] Generated")) {
+                _progress.value = EngineProgress("Saving the file")
+                return
+            }
+            // The end steps run one after the other once the whole song is decoded
+            if (raw.contains("[Save] de-hissing")) {
+                _progress.value = EngineProgress("De-hissing", 0, 0)
+                return
+            }
+            flashHissyChunk.find(raw)?.let {
+                _progress.value = EngineProgress("De-hissing" + flash.on("Hissyfilter"), it.groupValues[1].toInt(), it.groupValues[2].toInt())
+                return
+            }
+            if (raw.contains("[Save] mastering")) {
+                _progress.value = EngineProgress("Mastering")
+                return
+            }
+            if (raw.contains("[Save] encoding")) {
                 _progress.value = EngineProgress("Saving the file")
                 return
             }
