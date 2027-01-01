@@ -1,0 +1,245 @@
+SynthKit 404: the listening master of the official Flash app.
+
+The Flash decoder can peak above full scale and the WAV and MP3 writers cut it off
+there. The official app never exports that PCM: it brings the song to -16 LUFS and
+rounds what still passes -2 dBFS with a 4x oversampled knee (acemusic/audio_output.py).
+This ports that step. The server holds a track's PCM until it is whole, so GET /job with
+stream=T sends its audio at the end and not while it renders; the app only fetches
+finished jobs. ACE_MASTER=0 restores the raw decoder level.
+
+diff --git a/src/master.h b/src/master.h
+new file mode 100644
+index 0000000..6628201
+--- /dev/null
++++ b/src/master.h
+@@ -0,0 +1,178 @@
++#pragma once
++// master.h: SynthKit 404: the listening master, a port of acemusic/audio_output.py of ACE Music
++// v1 Flash. The decoder's PCM can peak above full scale, and the WAV and MP3 writers only cut it
++// off there. The master brings a whole song to -16 LUFS (BS.1770, gated) and rounds what still
++// passes -2 dBFS with a 4x oversampled exponential knee.
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++static const int    MASTER_RATE        = 48000;
++static const int    MASTER_HOP         = MASTER_RATE / 10;
++static const double MASTER_LUFS        = -16.0;
++static const int    MASTER_OVERSAMPLE  = 4;
++static const int    MASTER_HALF        = 135;  // taps to each side of the resampling filter
++static const int    MASTER_TAPS        = 2 * MASTER_HALF + 1;
++static const float  MASTER_MAX_PCM     = 32.0f;  // beyond it a sample is a decoder fault, silenced
++
++// ACE_MASTER=0 writes the decoder's PCM as it is
++static bool master_enabled(void) {
++    const char * e = getenv("ACE_MASTER");
++    return !e || strcmp(e, "0") != 0;
++}
++
++// The gain that brings a stereo song to MASTER_LUFS, 1 for silence
++static double master_gain(const std::vector<float> side[2]) {
++    static const double sos[2][5] = {
++        // b0, b1, b2, a1, a2: the K-weighting at 48 kHz
++        { 1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585 },
++        { 1.0,              -2.0,              1.0,              -1.99004745483398, 0.99007225036621 },
++    };
++    const size_t n = side[0].size();
++    if (n == 0) {
++        return 1.0;
++    }
++    const size_t        padded = std::max(n, (size_t) 4 * MASTER_HOP);
++    const size_t        hops   = padded / MASTER_HOP;
++    std::vector<double> energy(hops, 0.0);
++    for (int c = 0; c < 2; c++) {
++        double z[2][2] = {};
++        for (size_t i = 0; i < n && i < hops * MASTER_HOP; i++) {
++            double x = side[c][i];
++            for (int s = 0; s < 2; s++) {
++                const double * k = sos[s];
++                const double   y = k[0] * x + z[s][0];
++                z[s][0]          = k[1] * x - k[3] * y + z[s][1];
++                z[s][1]          = k[2] * x - k[4] * y;
++                x                = y;
++            }
++            energy[i / MASTER_HOP] += x * x / MASTER_HOP;
++        }
++    }
++    // 400 ms blocks every 100 ms, gated at -70 LUFS, then at 10 LU below their mean
++    std::vector<double> block;
++    double              sum = 0.0;
++    for (size_t i = 0; i + 4 <= hops; i++) {
++        const double e = 0.25 * (energy[i] + energy[i + 1] + energy[i + 2] + energy[i + 3]);
++        if (e > pow(10.0, (-70.0 + 0.691) / 10.0)) {
++            block.push_back(e);
++            sum += e;
++        }
++    }
++    if (block.empty()) {
++        return 1.0;
++    }
++    const double gate  = sum / (double) block.size() * 0.1;
++    double       gated = 0.0;
++    size_t       count = 0;
++    for (double e : block) {
++        if (e >= gate) {
++            gated += e;
++            count++;
++        }
++    }
++    const double loudness = -0.691 + 10.0 * log10(gated / (double) count);
++    return pow(10.0, (MASTER_LUFS - loudness) / 20.0);
++}
++
++// Gain, then the oversampled knee, in place. Returns how many oversampled values it rounded.
++static size_t master_knee(std::vector<float> & x, float gain) {
++    // Hann windowed sinc, rolloff 0.95. fir is symmetric, so its order does not matter.
++    float fir[MASTER_TAPS];
++    for (int i = 0; i < MASTER_TAPS; i++) {
++        const double phase  = (i - MASTER_HALF) * (0.95 / MASTER_OVERSAMPLE);
++        const double edge   = std::max(-32.0, std::min(32.0, phase));
++        const double window = cos(edge * M_PI / 64.0);
++        const double sinc   = phase == 0.0 ? 1.0 : sin(M_PI * phase) / (M_PI * phase);
++        fir[i]              = (float) (sinc * window * window * (0.95 / MASTER_OVERSAMPLE));
++    }
++    const float threshold = (float) pow(10.0, -0.01 / 20.0), knee = (float) pow(10.0, -2.0 / 20.0);
++    const float room = threshold - knee;
++
++    // phase p of the upsampler reads in[i + first[p] .. ] with taps[p]
++    enum { REACH = MASTER_HALF / MASTER_OVERSAMPLE + 1, WIDTH = 2 * REACH + 1 };
++    float taps[MASTER_OVERSAMPLE][WIDTH] = {};
++    for (int p = 0; p < MASTER_OVERSAMPLE; p++) {
++        for (int j = -REACH; j <= REACH; j++) {
++            const int at = MASTER_OVERSAMPLE * j - p + MASTER_HALF;
++            if (at >= 0 && at < MASTER_TAPS) {
++                taps[p][j + REACH] = fir[at] * MASTER_OVERSAMPLE;
++            }
++        }
++    }
++    const size_t       n = x.size(), step = (size_t) MASTER_RATE;
++    const size_t       pad = MASTER_HALF / MASTER_OVERSAMPLE + 1 + REACH;
++    std::vector<float> in(n + 2 * pad, 0.0f), up;
++    for (size_t i = 0; i < n; i++) {
++        in[i + pad] = x[i] * gain;
++    }
++    size_t rounded = 0;
++    for (size_t start = 0; start < n; start += step) {
++        // oversampled positions 4 * (start - lead) up to 4 * (stop + lead)
++        const size_t stop = std::min(n, start + step), lead = pad - REACH;
++        const size_t rows = stop - start + 2 * lead;
++        up.resize(rows * MASTER_OVERSAMPLE);
++        for (size_t r = 0; r < rows; r++) {
++            const float * src = in.data() + start + r;  // in[] index of sample (start - lead + r) - REACH
++            for (int p = 0; p < MASTER_OVERSAMPLE; p++) {
++                float v = 0.0f;
++                for (int j = 0; j < WIDTH; j++) {
++                    v += src[j] * taps[p][j];
++                }
++                // scipy's output ends with the song: nothing before its first or after its last value
++                const bool inside = start + r >= lead && start + r - lead < n;
++                const float m     = fabsf(v);
++                if (m > knee) {
++                    v = copysignf(threshold - room * expf(-(m - knee) / room), v);
++                    rounded += inside && r >= lead && r < rows - lead;
++                }
++                up[r * MASTER_OVERSAMPLE + (size_t) p] = inside ? v : 0.0f;
++            }
++        }
++        for (size_t i = start; i < stop; i++) {
++            const float * src = up.data() + (i - start + lead) * MASTER_OVERSAMPLE - MASTER_HALF;
++            float         v   = 0.0f;
++            for (int j = 0; j < MASTER_TAPS; j++) {
++                v += src[j] * fir[j];
++            }
++            x[i] = std::max(-1.0f, std::min(1.0f, v));
++        }
++    }
++    return rounded;
++}
++
++static float master_peak(const std::vector<float> side[2]) {
++    float peak = 0.0f;
++    for (int c = 0; c < 2; c++) {
++        for (float v : side[c]) {
++            peak = std::max(peak, fabsf(v));
++        }
++    }
++    return peak;
++}
++
++// Master a whole song in place
++static void master_song(std::vector<float> side[2]) {
++    for (int c = 0; c < 2; c++) {
++        for (float & v : side[c]) {
++            if (!(fabsf(v) <= MASTER_MAX_PCM)) {  // also catches NaN
++                v = 0.0f;
++            }
++        }
++    }
++    const float  before = master_peak(side);
++    const double gain   = master_gain(side);
++    size_t       rounded[2] = {};
++    std::thread  right([&]() { rounded[1] = master_knee(side[1], (float) gain); });
++    rounded[0] = master_knee(side[0], (float) gain);
++    right.join();
++    const double total = (double) std::max(side[0].size(), (size_t) 1) * 2 * MASTER_OVERSAMPLE;
++    fprintf(stderr, "[Master] decoder peak %.3f, gain %+.1f dB to %.0f LUFS, peak %.3f, %.3f%% rounded by the limiter\n",
++            (double) before, 20.0 * log10(gain), MASTER_LUFS, (double) master_peak(side),
++            100.0 * (double) (rounded[0] + rounded[1]) / total);
++}
+diff --git a/tools/am-server.cpp b/tools/am-server.cpp
+index e53f16e..03c11fd 100644
+--- a/tools/am-server.cpp
++++ b/tools/am-server.cpp
+@@ -14,6 +14,7 @@
+ #include "backend.h"
+ #include "httplib.h"
+ #include "index.html.gz.hpp"
++#include "master.h"
+ #include "pipeline.h"
+ #include "version.h"
+ #include "yyjson.h"
+@@ -159,6 +160,7 @@ static const std::string MULTIPART_MIME = std::string("multipart/mixed; boundary
+ // bytes.
+ struct JobTrack {
+     AudioStream encoder;      // owned by the worker
++    std::vector<float> pcm[2];  // SynthKit 404: the song, held until it is whole for the master
+     double      seconds = 0;  // the length its plan announces, 0: not rendering yet
+     std::string bytes;        // the file so far
+ };
+@@ -584,6 +586,11 @@ static void job_begin_audio(void * data, int track, double seconds) {
+ static void job_feed_audio(void * data, int track, const float * left, const float * right, size_t n) {
+     Job *       job = (Job *) data;
+     JobTrack &  t   = job->tracks[(size_t) track];
++    if (master_enabled()) {
++        t.pcm[0].insert(t.pcm[0].end(), left, left + n);
++        t.pcm[1].insert(t.pcm[1].end(), right, right + n);
++        return;
++    }
+     std::string bytes;
+     audio_stream_feed(&t.encoder, left, right, n, &bytes);
+     std::lock_guard<std::mutex> lock(job->mtx_audio);
+@@ -593,6 +600,19 @@ static void job_feed_audio(void * data, int track, const float * left, const flo
+ 
+ // Finish every file and release the readers
+ static void job_close_audio(Job * job) {
++    for (JobTrack & track : job->tracks) {
++        if (track.pcm[0].empty()) {
++            continue;
++        }
++        master_song(track.pcm);
++        std::string bytes;
++        audio_stream_feed(&track.encoder, track.pcm[0].data(), track.pcm[1].data(), track.pcm[0].size(), &bytes);
++        for (std::vector<float> & side : track.pcm) {
++            std::vector<float>().swap(side);
++        }
++        std::lock_guard<std::mutex> lock(job->mtx_audio);
++        track.bytes += bytes;
++    }
+     std::lock_guard<std::mutex> lock(job->mtx_audio);
+     for (JobTrack & track : job->tracks) {
+         audio_stream_close(&track.encoder, &track.bytes);

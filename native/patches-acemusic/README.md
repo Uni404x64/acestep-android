@@ -66,3 +66,10 @@ song opens with that tile twice**, the device's first and the CPU's second, so i
 debugging only. It also compares the first DiT evaluation, normal against node by node.
 Adds about a minute of CPU time and a second copy of the decoder in memory. For every
 mode, matmuls are now compared with F32 weights on the CPU and a 45 dB bar.
+
+## 0008-listening-master.patch
+
+New `src/master.h`, hook in `tools/am-server.cpp`. The WAV and MP3 writers hard-clip the
+decoder's peaks at full scale. Like the official app, songs now go to -16 LUFS and through
+a 4x oversampled soft limiter before they are encoded (a `[Master]` log line gives the
+numbers). `ACE_MASTER=0` in the Engine debug field turns it off.
