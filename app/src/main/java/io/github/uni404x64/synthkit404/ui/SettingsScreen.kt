@@ -275,7 +275,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit, expert
                     Text(
                         "Turn host buffers off if an older driver fails with memory-mapping (IOVA) errors. " +
                             "The NPU runs Q8_0 natively; this ggml also has HTP kernels for Q4_0 and K-quants " +
-                            "like the default turbo Q5_K_M. If the DiT is slow on the NPU, try turbo Q8_0 in Models, " +
+                            "like the default turbo Q5_K_M. If the DiT is slow on the NPU, try turbo Q8_0 in Engine and models, " +
                             "or run it on OpenCL.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -299,15 +299,7 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit, expert
                 )
                 Spacer(Modifier.height(6.dp))
                 if (s.isFlash) {
-                    NumberRow(
-                        "Decoder tile", s.flashVaeChunk, "Tile overlap", s.flashVaeOverlap,
-                        onA = { v -> app.settings.update { it.copy(flashVaeChunk = v.coerceIn(16, 2048)) } },
-                        onB = { v -> app.settings.update { it.copy(flashVaeOverlap = v.coerceIn(0, 256)) } },
-                    )
-                    TextButton(onClick = { app.settings.update { it.copy(flashVaeChunk = 96, flashVaeOverlap = 16) } }) {
-                        Text("Reset Flash tiles to 96 / 16")
-                    }
-                    Text("Keep the overlap at 16 or more: less degrades the audio. These are Flash's own; ACE-Step keeps ${s.vaeChunk} / ${s.vaeOverlap}.",
+                    Text("Flash's decoder tiles are with its models on Engine and models.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                 NumberRow(
@@ -339,34 +331,16 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit, expert
                 ToggleRow("Split CFG passes (--no-batch-cfg)", s.noBatchCfg) { v ->
                     app.settings.update { it.copy(noBatchCfg = v) }
                 }
-                var envText by remember(s.extraEnv) { mutableStateOf(s.extraEnv) }
-                OutlinedTextField(
-                    value = envText,
-                    onValueChange = { v -> envText = v; app.settings.update { it.copy(extraEnv = v.take(2000)) } },
-                    label = { Text("Extra engine env (KEY=VALUE)") },
-                    placeholder = { Text("GGML_VK_SERIALIZE_SUBMISSIONS=1\nGGML_VK_MAX_NODES_PER_SUBMIT=1") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val parsed = remember(s.extraEnv) { EngineEnv.parseExtraEnv(s.extraEnv) }
                 Text(
-                    "One per line or space-separated; GGML_* and ACE_* only. Vulkan tests: " +
-                        "GGML_VK_SERIALIZE_SUBMISSIONS=1 + GGML_VK_MAX_NODES_PER_SUBMIT=1 (names the crashing node), " +
-                        "GGML_VK_DISABLE_FUSION=1, GGML_VK_DISABLE_F16=1. The values show in the log's accelerator env line." +
-                        (if (parsed.vars.isNotEmpty()) " Active: ${parsed.vars.size}." else "") +
-                        (if (parsed.rejected.isNotEmpty()) " Ignored: ${parsed.rejected.joinToString(" ")}" else ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (parsed.rejected.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "Changes apply on the next render; the engine restarts by itself.",
+                    "The engine debug env (ACE_* and GGML_* flags) is on Engine and models, under Testing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        item {
+        // Battery optimization: the Settings list shows it as a problem with its fix, so it isn't repeated here.
+        if (!expert) item {
             Panel("Background renders") {
                 if (batteryOk) {
                     Text("Battery optimization is off for SynthKit 404, so Doze won't stop a render.")
@@ -582,6 +556,16 @@ internal fun FlashPanel(s: EngineSettings) {
         }
         Text("The decoder leans on sin, so CPU is the default. Both are there for A/B tests.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        NumberRow(
+            "Decoder tile", s.flashVaeChunk, "Tile overlap", s.flashVaeOverlap,
+            onA = { v -> app.settings.update { it.copy(flashVaeChunk = v.coerceIn(16, 2048)) } },
+            onB = { v -> app.settings.update { it.copy(flashVaeOverlap = v.coerceIn(0, 256)) } },
+        )
+        TextButton(onClick = { app.settings.update { it.copy(flashVaeChunk = 96, flashVaeOverlap = 16) } }) {
+            Text("Reset Flash tiles to 96 / 16")
+        }
+        Text("Keep the overlap at 16 or more: less degrades the audio. These are Flash's own; ACE-Step keeps ${s.vaeChunk} / ${s.vaeOverlap}.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ToggleRow("Write an ABC score (abc)", s.flashAbc) { v -> app.settings.update { it.copy(flashAbc = v) } }
         FlashAttribution()
     }
@@ -597,6 +581,42 @@ internal fun FlashPanel(s: EngineSettings) {
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * The engine debug env (ACE_* and GGML_* flags: ACE_MASTER=0, ACE_OP_CHECK,
+ * ACE_HISSYFILTER_CPU=1, the Vulkan serialize flags...), on Engine and
+ * models so A/B tests don't dig through Expert settings.
+ */
+@Composable
+internal fun EngineEnvPanel(s: EngineSettings) {
+    val app = SynthKitApp.instance
+    Panel("Engine debug env") {
+        var envText by remember(s.extraEnv) { mutableStateOf(s.extraEnv) }
+        OutlinedTextField(
+            value = envText,
+            onValueChange = { v -> envText = v; app.settings.update { it.copy(extraEnv = v.take(2000)) } },
+            label = { Text("Extra engine env (KEY=VALUE)") },
+            placeholder = { Text("GGML_VK_SERIALIZE_SUBMISSIONS=1\nGGML_VK_MAX_NODES_PER_SUBMIT=1") },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val parsed = remember(s.extraEnv) { EngineEnv.parseExtraEnv(s.extraEnv) }
+        Text(
+            "One per line or space-separated; GGML_* and ACE_* only. Vulkan tests: " +
+                "GGML_VK_SERIALIZE_SUBMISSIONS=1 + GGML_VK_MAX_NODES_PER_SUBMIT=1 (names the crashing node), " +
+                "GGML_VK_DISABLE_FUSION=1, GGML_VK_DISABLE_F16=1. The values show in the log's accelerator env line." +
+                (if (parsed.vars.isNotEmpty()) " Active: ${parsed.vars.size}." else "") +
+                (if (parsed.rejected.isNotEmpty()) " Ignored: ${parsed.rejected.joinToString(" ")}" else ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (parsed.rejected.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "Changes apply on the next render; the engine restarts by itself.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

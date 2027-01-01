@@ -29,14 +29,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -71,9 +68,14 @@ import io.github.uni404x64.synthkit404.models.ModelRole
 import io.github.uni404x64.synthkit404.models.ModelStore
 import io.github.uni404x64.synthkit404.models.RemoteFile
 
+/**
+ * The models of the engine in use, shown inside Engine and models: the model
+ * folder and + Add model for both engines, and for ACE-Step 1.5 its pack,
+ * picks, catalog and the files on this phone. Flash's own slots are FlashPanel.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelsScreen(padding: PaddingValues) {
+fun ModelsSection(flash: Boolean) {
     val app = SynthKitApp.instance
     val context = LocalContext.current
     val settings by app.settings.state.collectAsStateWithLifecycle()
@@ -155,14 +157,10 @@ fun ModelsScreen(padding: PaddingValues) {
     val free = remember(refresh, dl, settings.sharedModelDir) { app.models.freeBytes() }
     val packFiles = remote?.filter { it.name in pack.files }.orEmpty()
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(padding),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
-        device?.let { d ->
-            item {
+        if (!flash) device?.let { d ->
+            run {
                 Text(
                     d.pill,
                     style = MaterialTheme.typography.labelLarge,
@@ -173,7 +171,7 @@ fun ModelsScreen(padding: PaddingValues) {
             }
         }
 
-        item {
+        run {
             Panel("Model folder") {
                 val shared = settings.sharedModelDir
                 val defaultShared = app.models.defaultSharedDir().absolutePath
@@ -217,7 +215,7 @@ fun ModelsScreen(padding: PaddingValues) {
             }
         }
 
-        item {
+        if (!flash) run {
             Panel("Pack") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ModelCatalog.PACKS.forEach { p ->
@@ -256,7 +254,7 @@ fun ModelsScreen(padding: PaddingValues) {
             }
         }
 
-        item {
+        if (!flash) run {
             Panel("Pick models") {
                 Text(
                     "The engine uses the first model it finds for each role unless you pick one here.",
@@ -284,13 +282,13 @@ fun ModelsScreen(padding: PaddingValues) {
             }
         }
 
-        item { AddedModelsPanel() }
+        run { AddedModelsPanel() }
 
-        item {
+        if (!flash) run {
             CatalogPanel(remote, local.associate { it.name to it.size }, dl, device, showBf16, onBf16 = { showBf16 = it }, usable = usable)
         }
 
-        item {
+        if (!flash) run {
             Panel("On this phone") {
                 val files = remember(refresh, dl, settings.sharedModelDir) { app.models.allModelFiles() }
                 if (files.isEmpty()) Text("No model files yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -318,9 +316,9 @@ fun ModelsScreen(padding: PaddingValues) {
             }
         }
 
-        remote?.let { live ->
+        if (!flash) remote?.let { live ->
             val other = ModelVariants.unlisted(live)
-            if (other.isNotEmpty()) item {
+            if (other.isNotEmpty()) run {
                 Panel("Other files in the repo") {
                     TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Hide" else "Show ${other.size} files") }
                     if (showAll) other.forEach { f ->

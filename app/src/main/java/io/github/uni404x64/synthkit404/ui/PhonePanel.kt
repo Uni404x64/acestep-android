@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MusicNote
@@ -78,11 +77,11 @@ import io.github.uni404x64.synthkit404.ui.theme.LocalPalette
 import io.github.uni404x64.synthkit404.ui.theme.PRESETS
 import kotlinx.coroutines.launch
 
-/** Which Settings page shows (Get models jumps straight to Models). */
+/** Which Settings page shows (Get models jumps straight to the engine's models). */
 object PhoneNav {
     const val SETUP = 0     // the Settings list itself
-    const val MODELS = 1
-    const val ENGINE = 2    // Engine and speed
+    const val MODELS = 1    // old Models page: now part of Engine and models, opens that page
+    const val ENGINE = 2    // Engine and models
     const val DIAG = 3
     const val EXPERT = 4    // Expert settings: the rest of the old Engine page
     var startTab by mutableIntStateOf(SETUP)
@@ -101,27 +100,30 @@ object OverlayRequest {
  */
 @Composable
 fun PhonePanel() {
-    val page = PhoneNav.startTab
-    fun go(to: Int) { PhoneNav.startTab = to }
+    val page = PhoneNav.startTab.let { if (it == PhoneNav.MODELS) PhoneNav.ENGINE else it }
+    // Expert settings opens from the Settings list and from Engine and models: Back returns where it came from.
+    var expertFrom by remember { mutableIntStateOf(PhoneNav.ENGINE) }
+    fun go(to: Int) {
+        if (to == PhoneNav.EXPERT) expertFrom = page
+        PhoneNav.startTab = to
+    }
     BackHandler(enabled = page != PhoneNav.SETUP) {
-        go(if (page == PhoneNav.EXPERT) PhoneNav.ENGINE else PhoneNav.SETUP)
+        go(if (page == PhoneNav.EXPERT) expertFrom else PhoneNav.SETUP)
     }
     Column(Modifier.fillMaxSize()) {
         if (page != PhoneNav.SETUP) {
             PageHeader(
                 when (page) {
-                    PhoneNav.MODELS -> "Models"
-                    PhoneNav.ENGINE -> "Engine and speed"
+                    PhoneNav.ENGINE -> "Engine and models"
                     PhoneNav.EXPERT -> "Expert settings"
                     else -> "Diagnostics and logs"
                 },
-                onBack = { go(if (page == PhoneNav.EXPERT) PhoneNav.ENGINE else PhoneNav.SETUP) },
+                onBack = { go(if (page == PhoneNav.EXPERT) expertFrom else PhoneNav.SETUP) },
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (page) {
                 PhoneNav.SETUP -> SettingsHome(onGo = { go(it) })
-                PhoneNav.MODELS -> ModelsScreen(PaddingValues(0.dp))
                 PhoneNav.ENGINE -> EngineAndSpeed(onGo = { go(it) })
                 PhoneNav.EXPERT -> SettingsScreen(PaddingValues(0.dp), onOpenDiagnostics = { go(PhoneNav.DIAG) }, expert = true)
                 else -> DiagnosticsScreen(PaddingValues(0.dp), onBack = { go(PhoneNav.SETUP) })
@@ -167,11 +169,11 @@ private fun SettingsHome(onGo: (Int) -> Unit) {
 
     val problems = buildList {
         if (missing.isNotEmpty()) add(Problem("Models needed",
-            "Missing: ${missing.joinToString { it.label }}. The Mobile Fast Pack is about 3.5 GB.", "Get models") { onGo(PhoneNav.MODELS) })
+            "Missing: ${missing.joinToString { it.label }}. The Mobile Fast Pack is about 3.5 GB.", "Get models") { onGo(PhoneNav.ENGINE) })
         if (flashMissing.isNotEmpty()) add(Problem("Flash needs its models",
-            "Missing: ${flashMissing.joinToString()}. Import the GGUFs in Engine and speed.", "Open") { onGo(PhoneNav.ENGINE) })
+            "Missing: ${flashMissing.joinToString()}. Import the GGUFs in Engine and models.", "Open") { onGo(PhoneNav.ENGINE) })
         if (!sharedOk) add(Problem("Model folder can't be opened",
-            "Shared folder picked, but All files access is off, so the engine can't open it.", "Fix") { onGo(PhoneNav.MODELS) })
+            "Shared folder picked, but All files access is off, so the engine can't open it.", "Fix") { onGo(PhoneNav.ENGINE) })
         if (!battery) add(Problem("Battery optimization is on",
             "Android can pause a long render when the screen goes off.", "Turn off") { requestIgnoreBattery(context) })
         if (!notifications) add(Problem("Notifications are blocked",
@@ -212,12 +214,14 @@ private fun SettingsHome(onGo: (Int) -> Unit) {
         item { GroupLabel("Making music") }
         item {
             GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
-                ListRow(Icons.Rounded.Memory, "Engine and speed",
-                    (if (s.isFlash) "ACE Music Flash" else "ACE-Step 1.5") + " on the " + runsOnName(s.backend)) { onGo(PhoneNav.ENGINE) }
-                ListDivider()
-                ListRow(Icons.Rounded.Inventory2, "Models",
-                    if (missing.isEmpty()) "Ready · DiT ${dit.removeSuffix(".gguf").ifBlank { "first found" }}"
-                    else "${missing.size} missing") { onGo(PhoneNav.MODELS) }
+                ListRow(Icons.Rounded.Memory, "Engine and models",
+                    (if (s.isFlash) "ACE Music Flash" else "ACE-Step 1.5") + " on the " + runsOnName(s.backend) + " · " +
+                        when {
+                            s.isFlash && flashMissing.isNotEmpty() -> "${flashMissing.size} missing"
+                            s.isFlash -> "models ready"
+                            missing.isNotEmpty() -> "${missing.size} missing"
+                            else -> "DiT ${dit.removeSuffix(".gguf").ifBlank { "first found" }}"
+                        }) { onGo(PhoneNav.ENGINE) }
             }
         }
 
@@ -241,6 +245,8 @@ private fun SettingsHome(onGo: (Int) -> Unit) {
             GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
                 ListRow(Icons.Rounded.MonitorHeart, "Diagnostics and logs", "Test the NPU, copy the engine log") { onGo(PhoneNav.DIAG) }
                 ListDivider()
+                ListRow(Icons.Rounded.Tune, "Expert settings", "Precision, threads, tiles, debug flags") { onGo(PhoneNav.EXPERT) }
+                ListDivider()
                 SwitchListRow(Icons.Rounded.Science, "Let BYOB change the engine",
                     if (ui.byobEngine) "On: BYOB also teaches and applies engine settings. Copy the prompt again."
                     else "For A/B tests. Off for normal use.", ui.byobEngine) { v ->
@@ -253,7 +259,7 @@ private fun SettingsHome(onGo: (Int) -> Unit) {
     }
 }
 
-/** Engine and speed: which engine, what it runs on, the NPU setup, Expert settings and Stop. */
+/** Engine and models: which engine, what it runs on, the NPU setup, that engine's models, the debug env, Expert settings and Stop. */
 @Composable
 private fun EngineAndSpeed(onGo: (Int) -> Unit) {
     val app = SynthKitApp.instance
@@ -283,13 +289,6 @@ private fun EngineAndSpeed(onGo: (Int) -> Unit) {
                 }
             }
         }
-        if (s.isFlash) item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FlashAttribution(Modifier.padding(horizontal = 6.dp))
-                FlashPanel(s)
-            }
-        }
-
         item { GroupLabel("Runs on") }
         item {
             GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
@@ -334,10 +333,25 @@ private fun EngineAndSpeed(onGo: (Int) -> Unit) {
             }
         }
 
+        // The models of the engine picked above: switching the engine switches this list.
+        item { GroupLabel(if (s.isFlash) "ACE Music Flash models" else "ACE-Step 1.5 models") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (s.isFlash) {
+                    FlashAttribution(Modifier.padding(horizontal = 6.dp))
+                    FlashPanel(s)
+                }
+                ModelsSection(flash = s.isFlash)
+            }
+        }
+
+        item { GroupLabel("Testing") }
+        item { EngineEnvPanel(s) }
+
         item { GroupLabel("Only if something is broken") }
         item {
             GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
-                ListRow(Icons.Rounded.Tune, "Expert settings", "Decoder, precision, threads, tiles, debug flags") { onGo(PhoneNav.EXPERT) }
+                ListRow(Icons.Rounded.Tune, "Expert settings", "Precision, threads, tiles, debug flags") { onGo(PhoneNav.EXPERT) }
                 ListDivider()
                 ListRow(Icons.Rounded.Close, "Stop the engine", "It starts again on Generate") {
                     scope.launch { app.engine.kill() }

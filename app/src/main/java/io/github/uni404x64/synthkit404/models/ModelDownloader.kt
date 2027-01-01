@@ -71,7 +71,7 @@ class ModelDownloader(private val context: Context, private val store: ModelStor
         val todo = files.filter { !store.has(it.name) }
         if (todo.isEmpty()) return
         if (!store.dirUsable()) {
-            _state.update { it.copy(error = "The model folder can't be written. Check storage access in Models.") }
+            _state.update { it.copy(error = "The model folder can't be written. Check storage access in Settings → Engine and models.") }
             return
         }
         val need = remainingBytes(todo)

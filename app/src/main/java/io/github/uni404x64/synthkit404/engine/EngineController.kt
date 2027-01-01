@@ -228,12 +228,12 @@ class EngineController(
         _state.value = EngineState.Starting
         val bin = EngineEnv.flashBinary(context)
         if (!bin.exists()) fail("am-server (Flash) is missing from this build")
-        if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Models.")
+        if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Settings → Engine and models.")
         val local = models.localModels().map { it.name to io.github.uni404x64.synthkit404.models.GgufInfo.architecture(it.file) }
         val slots = FlashEngine.resolveSlots(local, s)
         val missing = FlashEngine.missingSlots(slots)
         if (missing.isNotEmpty()) {
-            fail("Flash needs ${missing.joinToString { it.label }}. Import the GGUFs in Settings → Engine → Flash.")
+            fail("Flash needs ${missing.joinToString { it.label }}. Import the GGUFs in Settings → Engine and models.")
         }
         val dir = models.dir()
         val port = freePort()
@@ -300,9 +300,9 @@ class EngineController(
         val bin = EngineEnv.serverBinary(context)
         if (!bin.exists()) fail("ace-server is missing from this build")
         val modelDir = models.dir()
-        if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Models.")
+        if (!models.dirUsable()) fail("The model folder can't be read. Fix it in Settings → Engine and models.")
         val missing = models.missingRoles()
-        if (missing.isNotEmpty()) fail("Missing models: ${missing.joinToString { it.label }}. Download them in Models.")
+        if (missing.isNotEmpty()) fail("Missing models: ${missing.joinToString { it.label }}. Download them in Settings → Engine and models.")
 
         val port = freePort()
         val backendDir = EngineEnv.backendDir(context, EngineEnv.launchBackends(s))

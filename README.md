@@ -18,20 +18,20 @@ It runs on whatever your phone has: CPU, OpenCL (Adreno), Vulkan, or the Snapdra
 
 1. Open the [latest release](https://github.com/Uni404x64/acestep-android/releases/latest) on your phone and download the `.apk`. You need a 64-bit ARM phone with Android 10 or newer.
 2. Open it. Android asks once to allow installs from your browser.
-3. Go to Settings, open Models, and download a pack. **Fast** targets about 3.5 GB of free memory; for **Balanced**, 12 GB of RAM is recommended.
+3. Go to Settings, open Engine and models, and download a pack. **Fast** targets about 3.5 GB of free memory; for **Balanced**, 12 GB of RAM is recommended.
 4. Describe a track in Create and tap Generate.
 
 Fair warning: that first model download is big, and the first render makes your phone work like it's doing its taxes. Plug it in, let it cook, and after that it just works.
 
 For automatic updates, add `https://github.com/Uni404x64/acestep-android` to [Obtainium](https://github.com/ImranR98/Obtainium).
 
-By default, songs and models live in the app's own storage, so uninstalling removes them. Use **Save to…** for songs you want to keep, and pick a shared folder in **Settings → Models** (like `Download/SynthKit404/models`) to keep models across reinstalls.
+By default, songs and models live in the app's own storage, so uninstalling removes them. Use **Save to…** for songs you want to keep, and pick a shared folder in **Settings → Engine and models** (like `Download/SynthKit404/models`) to keep models across reinstalls.
 
 On a PC? The [ACE-Step Installer](https://github.com/Uni404x64/ACE-Step-Installer) sets up ACE-Step 1.5 on Windows and Linux. For offline dictation and voices on Android, see [SpeechKit 404](https://github.com/Uni404x64/parakeet-kokoro-android).
 
 ## Add a model
 
-Go to Settings → Models → + Add model and paste a Hugging Face repo (`owner/repo`, `owner/repo @Q8_0`, or its link), or tap Ask an AI to have any chatbot pick the best compatible model for your phone's hardware. SynthKit works with split GGUF files made for `acestep.cpp` or `acemusic.cpp`. Each model has its own license, so check it before using one.
+Go to Settings → Engine and models → + Add model and paste a Hugging Face repo (`owner/repo`, `owner/repo @Q8_0`, or its link), or tap Ask an AI to have any chatbot pick the best compatible model for your phone's hardware. SynthKit works with split GGUF files made for `acestep.cpp` or `acemusic.cpp`. Each model has its own license, so check it before using one.
 
 **Flash de-hiss (optional):** Flash can run Hissyfilter on each song after the decoder. Get the file from [mcnameface/ACE-Music-v1-Flash-hissyfilter](https://huggingface.co/mcnameface/ACE-Music-v1-Flash-hissyfilter) (`hissyfilter.safetensors`) or use the small GGUF conversion made with [HOT-Step-CPP](https://github.com/scragnog/HOT-Step-CPP)'s converter, then paste its link in + Add model or use Import GGUFs in the Flash panel. SynthKit finds it by what's inside and shows a De-hiss strength slider (1 is the release's setting, 0 turns it off). The weights are not included: they're under the ACE Music v1 Flash Community License, for personal use within its terms.
 

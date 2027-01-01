@@ -311,7 +311,7 @@ internal fun AddModelSwitchPrompt() {
     LaunchedEffect(dl, source.id) {
         val failed = names.any { dl.files[it] is DownloadState.Failed }
         if (failed) {
-            Toast.makeText(context, "${source.title}: a download failed. Settings → Models shows why.", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "${source.title}: a download failed. Settings → Engine and models shows why.", Toast.LENGTH_LONG).show()
             AddModelPending.source = null
             return@LaunchedEffect
         }

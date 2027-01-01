@@ -163,7 +163,7 @@ fun WorkspaceCard(
             // Flash is text + lyrics -> music only: no source modes, LoRA, two-stage draft.
             val miss = flashMissing()
             if (miss.isNotEmpty()) {
-                toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Settings → Engine.")
+                toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Settings → Engine and models.")
                 PhoneNav.startTab = PhoneNav.ENGINE
                 Nav.tab = Tab.PHONE
                 return
