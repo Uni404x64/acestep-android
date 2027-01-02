@@ -38,8 +38,9 @@ jobs:
           ace_sha=$(git -C native/acestep.cpp rev-parse HEAD)
           ggml_sha=$(git -C native/acestep.cpp/ggml rev-parse HEAD)
           am_sha=$(git -C native/acemusic.cpp rev-parse HEAD)
+          ac_sha=$(git -C native/audio.cpp rev-parse HEAD)
           echo "ace_short=${ace_sha:0:7}" >> "$GITHUB_OUTPUT"
-          echo "key=native-dl-${NDK_VERSION}-api${ANDROID_API}-vk${ENABLE_VULKAN}-cl${ENABLE_OPENCL}-${ace_sha:0:12}-${ggml_sha:0:12}-am${am_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**', 'native/patches-acemusic/**') }}" >> "$GITHUB_OUTPUT"
+          echo "key=native-dl-${NDK_VERSION}-api${ANDROID_API}-vk${ENABLE_VULKAN}-cl${ENABLE_OPENCL}-${ace_sha:0:12}-${ggml_sha:0:12}-am${am_sha:0:12}-ac${ac_sha:0:12}-${{ hashFiles('native/build-android.sh', 'native/patches/**', 'native/patches-acemusic/**') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore native build
         id: cache

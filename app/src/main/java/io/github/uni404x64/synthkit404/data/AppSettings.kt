@@ -84,6 +84,11 @@ data class EngineSettings(
     val freshEngine: Boolean = true,
     /** Flash keeps the description as written in its plan, instead of rewriting it (FlashEngine.lockCaption). */
     val flashLockCaption: Boolean = true,
+    /** Flash renderer: "native" (DiT + decoder) or "hybrid" (the 25 Hz codes through the person's YuE2 GGUFs). */
+    val flashRenderer: String = "native",
+    /** Hybrid: YuE2 NAR steps (6-32) and guidance (0.5-3.0). */
+    val hybridSteps: Int = 12,
+    val hybridGuidance: Float = 1.0f,
 ) {
     val isFlash: Boolean get() = engineType == ENGINE_ACEMUSIC
 
@@ -183,6 +188,9 @@ class AppSettings(context: Context) {
             flashReuseCodes = prefs.getBoolean("flash_reuse_codes", d.flashReuseCodes),
             freshEngine = prefs.getBoolean("fresh_engine", d.freshEngine),
             flashLockCaption = prefs.getBoolean("flash_lock_caption", d.flashLockCaption),
+            flashRenderer = prefs.getString("flash_renderer", d.flashRenderer)?.takeIf { it == "native" || it == "hybrid" } ?: d.flashRenderer,
+            hybridSteps = prefs.getInt("hybrid_steps", d.hybridSteps).coerceIn(6, 32),
+            hybridGuidance = prefs.getFloat("hybrid_guidance", d.hybridGuidance).takeIf { it.isFinite() }?.coerceIn(0.5f, 3.0f) ?: d.hybridGuidance,
         )
     }
 
@@ -254,6 +262,9 @@ class AppSettings(context: Context) {
             .putBoolean("flash_reuse_codes", s.flashReuseCodes)
             .putBoolean("fresh_engine", s.freshEngine)
             .putBoolean("flash_lock_caption", s.flashLockCaption)
+            .putString("flash_renderer", s.flashRenderer)
+            .putInt("hybrid_steps", s.hybridSteps)
+            .putFloat("hybrid_guidance", s.hybridGuidance)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }

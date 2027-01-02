@@ -124,3 +124,12 @@ backend the decoder's conv kernels stay F32 instead of F16, so they take tinyBLA
 decoder is loaded. On a 2 core x86 PC with this app's ggml settings, 48 real latent frames went
 from 88.0 s to 18.9 s (4.6x), output at 68 dB, the F16 rounding. The S25 still needs a run.
 `ACE_DECODER_WEIGHTS=f16|f32` forces one; the load log names it.
+
+## 0014-codes-only.patch
+
+`src/request.h`, `src/request.cpp`, `src/pipeline.h`. A request field `render` (default true):
+false stops after the music codes, so the DiT and the decoder never load, and each track's
+replay carries its plan, score and codes. The app's hybrid renderer uses it: Flash writes the
+25 Hz codes (`[0, 32768)`, the same values audio.cpp's `ace_music` exports as `semantic.json`),
+the Flash engine is stopped, and audio.cpp's YuE2 renders them. The log says
+`[Pipeline] Codes only: song 0, N music codes (S s), no DiT or decoder`.

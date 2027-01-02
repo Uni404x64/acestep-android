@@ -4,3 +4,6 @@
 [submodule "native/acemusic.cpp"]
 	path = native/acemusic.cpp
 	url = https://github.com/ServeurpersoCom/acemusic.cpp
+[submodule "native/audio.cpp"]
+	path = native/audio.cpp
+	url = https://github.com/0xShug0/audio.cpp

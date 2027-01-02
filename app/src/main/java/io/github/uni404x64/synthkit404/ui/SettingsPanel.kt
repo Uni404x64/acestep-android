@@ -191,6 +191,47 @@ private fun TuneScreen() {
                     }
                     Switch(checked = es.flashReuseCodes, onCheckedChange = { v -> app.settings.update { it.copy(flashReuseCodes = v) } })
                 }
+                RowDivider()
+                // Renderer: Flash's own DiT + decoder, or its 25 Hz codes through the person's YuE2 GGUFs
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val hybridReady = remember(es.flashRenderer) { app.queue.hybridModels.ready }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text("Renderer", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill("Native Flash", es.flashRenderer != io.github.uni404x64.synthkit404.engine.Hybrid.RENDERER_HYBRID, {
+                            app.settings.update { it.copy(flashRenderer = io.github.uni404x64.synthkit404.engine.Hybrid.RENDERER_NATIVE) }
+                        })
+                        Pill("Hybrid (25 Hz → YuE2)", es.flashRenderer == io.github.uni404x64.synthkit404.engine.Hybrid.RENDERER_HYBRID, {
+                            if (!app.queue.hybridModels.ready) {
+                                android.widget.Toast.makeText(ctx, "Add your YuE2 GGUFs first: Engine and models → Hybrid renderer", android.widget.Toast.LENGTH_LONG).show()
+                                PhoneNav.startTab = PhoneNav.ENGINE
+                                Nav.tab = Tab.PHONE
+                            } else {
+                                app.settings.update { it.copy(flashRenderer = io.github.uni404x64.synthkit404.engine.Hybrid.RENDERER_HYBRID) }
+                            }
+                        })
+                    }
+                    if (es.flashRenderer == io.github.uni404x64.synthkit404.engine.Hybrid.RENDERER_HYBRID) {
+                        Hint("Flash writes the plan and the music codes, then its engine stops and YuE2 renders them with your GGUFs. CPU only for now.")
+                        if (!hybridReady) Warn("The YuE2 files aren't all there: " + app.queue.hybridModels.missing().joinToString() + ".")
+                        Spacer(Modifier.height(4.dp))
+                        LabeledSlider("NAR steps", es.hybridSteps.toString(), es.hybridSteps.toFloat(),
+                            io.github.uni404x64.synthkit404.engine.Hybrid.STEPS_MIN.toFloat()..io.github.uni404x64.synthkit404.engine.Hybrid.STEPS_MAX.toFloat()) { v ->
+                            app.settings.update { it.copy(hybridSteps = v.roundToInt().coerceIn(io.github.uni404x64.synthkit404.engine.Hybrid.STEPS_MIN, io.github.uni404x64.synthkit404.engine.Hybrid.STEPS_MAX)) }
+                        }
+                        LabeledSlider("Guidance", "%.2f".format(es.hybridGuidance), es.hybridGuidance,
+                            io.github.uni404x64.synthkit404.engine.Hybrid.GUIDANCE_MIN..io.github.uni404x64.synthkit404.engine.Hybrid.GUIDANCE_MAX) { v ->
+                            app.settings.update { it.copy(hybridGuidance = (Math.round(v * 20f) / 20f).coerceIn(0.5f, 3.0f)) }
+                        }
+                        val vae = app.queue.hybridModels.vaePrecision()
+                        Hint("VAE precision: " + when {
+                            app.queue.hybridModels.standalone() -> "inside the single-file GGUF"
+                            vae != null -> vae.uppercase()
+                            else -> "no VAE file yet"
+                        } + ". Defaults: 12 steps, guidance 1.0.")
+                    }
+                }
             }
             if (!flashOn) {
                 RowDivider()

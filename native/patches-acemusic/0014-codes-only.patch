@@ -1,0 +1,82 @@
+diff --git a/src/pipeline.h b/src/pipeline.h
+index 69ce0d9..e0b95b3 100644
+--- a/src/pipeline.h
++++ b/src/pipeline.h
+@@ -730,7 +730,7 @@ static bool pipeline_generate(AcePipeline *          p,
+         cut -= first;
+     }
+     const bool     resident = store_policy(p->store) == EVICT_NEVER;
+-    const bool     live     = r.music && r.streaming && r.music_tokens.empty() && resident;
++    const bool     live     = r.music && r.render && r.streaming && r.music_tokens.empty() && resident;
+     PipelineRender render   = {};
+     render.params           = { (uint64_t) r.seed, steps, sampler, r.redo };
+     render.whole            = !r.streaming;
+@@ -760,6 +760,25 @@ static bool pipeline_generate(AcePipeline *          p,
+         }
+         return !out->empty();
+     }
++    if (!r.render) {
++        // SynthKit 404: the codes alone, for another renderer; the DiT and decoder never load
++        out->clear();
++        for (int i = 0; i < r.lm_batch_size; i++) {
++            const LMSong & song = songs[(size_t) i];
++            if (song.error.empty()) {
++                AceSong track = {};
++                track.track   = i * r.synth_batch_size;
++                track.plan    = lm_plan_body(song.plan);
++                track.score   = song.score;
++                track.codes   = song.codes;
++                track.T_lat   = (int) song.codes.size();
++                fprintf(stderr, "[Pipeline] Codes only: song %d, %d music codes (%.1f s), no DiT or decoder\n", i,
++                        track.T_lat, (double) track.T_lat / LM_CODE_RATE);
++                out->push_back(std::move(track));
++            }
++        }
++        return !out->empty();
++    }
+     DiT *          dit = require_dit(p);
+     AudioDecoder * dec = dit && resident ? require_decoder(p) : nullptr;
+     ModelHandle    dit_handle(p->store, dit), dec_handle(p->store, dec);
+diff --git a/src/request.cpp b/src/request.cpp
+index bd6eaaf..082d2d3 100644
+--- a/src/request.cpp
++++ b/src/request.cpp
+@@ -21,6 +21,7 @@ void request_init(AceRequest * r) {
+     r->use_cot_caption = true;
+     r->abc             = false;
+     r->music           = true;
++    r->render          = true;
+     r->plan            = "";
+     r->score           = "";
+ 
+@@ -138,6 +139,7 @@ static void request_parse_obj(yyjson_val * obj, AceRequest * r) {
+     get_bool(obj, "use_cot_caption", &r->use_cot_caption);
+     get_bool(obj, "abc", &r->abc);
+     get_bool(obj, "music", &r->music);
++    get_bool(obj, "render", &r->render);
+     get_str(obj, "plan", &r->plan);
+     get_str(obj, "score", &r->score);
+     get_float(obj, "bpm", &r->bpm);
+@@ -236,6 +238,7 @@ std::string request_to_json(const AceRequest * r, bool sparse) {
+     add_bool("use_cot_caption", r->use_cot_caption, d.use_cot_caption);
+     add_bool("abc", r->abc, d.abc);
+     add_bool("music", r->music, d.music);
++    add_bool("render", r->render, d.render);
+     add_str("plan", r->plan, d.plan);
+     add_str("score", r->score, d.score);
+     add_real("bpm", r->bpm, d.bpm);
+diff --git a/src/request.h b/src/request.h
+index 8641b7e..edde160 100644
+--- a/src/request.h
++++ b/src/request.h
+@@ -25,6 +25,10 @@ struct AceRequest {
+     // write the music. false stops after the plan and the score, without audio.
+     bool music;  // true
+ 
++    // SynthKit 404: render the music codes to audio. false stops after the codes, without the
++    // DiT and the decoder: each track holds its plan, its score and its codes (the replay).
++    bool render;  // true
++
+     // what the model would write, given instead. A plan (its YAML fields,
+     // without the tags the model writes around them) replaces the plan stage,
+     // a score replaces the score stage (a cover), and both come back in the

@@ -41,6 +41,8 @@ Go to Settings → Engine and models → + Add model and paste a Hugging Face re
 
 **Flash A/B tests:** Create → Tune → Reuse the last song's music renders the newest Flash song's music codes, plan and seeds again, so the LM doesn't run and only the engine side (DiT, decoder, de-hiss, steps, backend) changes. Tune → Nerd knobs has the Flash LM's sampling (temperature, Top-P, Top-K, repetition penalty and its window); the log's `[Sampling]` lines show what ran.
 
+**Flash hybrid renderer (bring your own model):** Flash's music is a stream of 25 Hz semantic codes, 25 integers per second in `[0, 32768)`, and every Flash song now saves them next to itself as `semantic.json` (a flat JSON array, no vocabulary offsets or stop tokens: the same contract as [audio.cpp](https://github.com/0xShug0/audio.cpp)). With **Create → Tune → Renderer → Hybrid**, Flash writes the plan and the codes and stops before its own DiT and decoder, its engine is shut down to free the memory, and audio.cpp's YuE2 renderer turns the codes into 48 kHz stereo with GGUFs you supply in audio.cpp's YuE2 layout: the acoustic renderer (Q4_0, Q8_0 or BF16; RS-FTW single-file exports too) and the VAE (F32 for the cleanest highs, F16 for less memory), plus its four sidecar files. YuE2's own planner (CoT) stays off, your description and lyrics go in as its conditioning, and the song gets the same -16 LUFS master as Flash songs, without the de-hiss pass. Recommended on a phone: CoT off, 12 acoustic steps, guidance 1.0, a Q4_0 renderer with an F32 VAE. **Library → More → Re-render (Hybrid)** renders any saved Flash song's codes this way as a new song called "Title (Hybrid)", without running Flash again. Add the files in Settings → Engine and models → Hybrid renderer (import, or paste a direct link you have). It runs on the CPU for now.
+
 ## How it works (for the nerds)
 
 If you just want music, you can stop reading here. If you want to know how a phone pulls this off:
@@ -49,6 +51,7 @@ If you just want music, you can stop reading here. If you want to know how a pho
 - Android extracts those to the app's native library directory, the one place an app may execute files from. The app launches the server with `ProcessBuilder`, bound to `127.0.0.1`.
 - The Compose UI talks to it with plain HTTP (`/lm`, `/synth`, `/job`, ...). See [docs/api-notes.md](docs/api-notes.md).
 - Optional: `native/acemusic.cpp` (git submodule) builds `libam_server.so` against the same ggml tree, for the ACE Music Flash engine.
+- Optional: `native/audio.cpp` (git submodule, Apache-2.0, v0.9.9) builds `libaudiocpp_cli.so` with its YuE2 model only, static and CPU only, for the hybrid renderer. The app runs it once per song on the `semantic.json` Flash wrote (`stop_after`-style codes-only Flash run: `native/patches-acemusic/0014-codes-only.patch`).
 - Models (GGUF, MIT) download from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF) when you pick them.
 
 ### Building
@@ -76,5 +79,12 @@ The short version: the app's own code is MIT, the APK also carries third-party p
 - **Release APKs** also bundle compiled third-party components: acestep.cpp, ggml, cpp-httplib, yyjson, minimp3, LLVM libc++, AndroidX/Compose/Media3, OkHttp, Kotlin libraries, and the Qualcomm Hexagon acceleration modules `libggml-hexagon.so` / `libggml-htp-v*.so`, which are compiled in CI with Qualcomm's Hexagon SDK toolchain and are **not** covered by this project's MIT license. Nothing from the Hexagon SDK itself is in this repository.
 - **One APK per build:** `v0.1.N` carries every backend: CPU, OpenCL, Vulkan and the Hexagon NPU. Hexagon is offered only on phones where the app's runtime probe finds the NPU.
 - **ACE Music Flash (optional):** the open-source `acemusic.cpp` (`am-server`) backend for user-supplied GGUFs (`lm`, `dit`, `decoder`). Weights are not included and have their own license. Model by [ACE Music](https://acemusic.ai). acemusic.cpp is MIT; its adapted reference code is Apache-2.0 and its language detector ports langid.py / py3langid (BSD). The optional Hissyfilter de-hiss pass is ported from HOT-Step-CPP (MIT), itself a port of Apache-2.0 reference code; its weights are not included.
+- **Hybrid renderer (optional):** [audio.cpp](https://github.com/0xShug0/audio.cpp) by ShugoAI LLC, Apache-2.0, built from its source with its YuE2 model only. It carries its own ggml (MIT) and small vendored libraries (cJSON, cpp-httplib, libyaml, utf8proc, the llama.cpp tokenizer: MIT; lz4: BSD-2-Clause; sentencepiece: Apache-2.0). Notices and license texts are in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - **Model weights** are not in the APK. The app downloads them when you ask, from [Serveurperso/ACE-Step-1.5-GGUF](https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF), under their own licenses: ACE-Step 1.5 (MIT) and Qwen3-Embedding-0.6B (Apache 2.0).
-- SynthKit 404 is not affiliated with ACE Studio, ACE Music or Qualcomm.
+- SynthKit 404 is not affiliated with ACE Studio, ACE Music, ShugoAI, the YuE authors or Qualcomm.
+
+### Third-Party Model Weights & Licenses
+
+SynthKit 404 is an open-source, offline, bring-your-own-model inference runner. **It ships zero model weights**, doesn't mirror or redistribute third-party checkpoints, and its MIT license covers only the application code, never weights you import.
+
+Any weights you import keep their original upstream licenses, and you're responsible for getting them lawfully and following their terms. For example, upstream YuE2 weights are non-commercial (CC BY-NC 4.0, and CC BY-NC-SA 4.0 for the RS-FTW variants), and the ACE Music V1 Flash weights are under the ACE Music V1 Flash Community License, with its own attribution and commercial or service restrictions. Nothing in SynthKit 404 grants you rights to third-party weights, commercial or otherwise.

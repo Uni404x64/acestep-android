@@ -5,6 +5,7 @@
 # Usage: native/build-android.sh
 #
 # Output (native/out/), everything goes into app/src/main/jniLibs/arm64-v8a/:
+#   libaudiocpp_cli.so        audio.cpp's CLI, YuE2 only (the hybrid renderer), static
 #   libace_server.so          ace-server, a PIE executable named like a lib so
 #                             Android extracts it to nativeLibraryDir, the one
 #                             place an app (targetSdk >= 29) may exec() from.
@@ -182,13 +183,40 @@ AM_ARGS+=(-DGGML_SOURCE_DIR="$SRC/ggml")
 cmake "${AM_ARGS[@]}"
 cmake --build "$AM_BUILD" --target am-server -j "$JOBS"
 
+# --- audio.cpp (Apache-2.0): audiocpp_cli with YuE2 alone, the hybrid renderer ----
+# Flash writes the 25 Hz music codes (patches-acemusic/0014); audio.cpp's YuE2 renders
+# them with the person's own YuE2 GGUFs. It carries its own ggml, so it builds static
+# and CPU only (no backend modules to share); its own submodules aren't needed.
+AC="$HERE/audio.cpp"
+AC_BUILD="$HERE/build/android-audiocpp"
+[ -f "$AC/CMakeLists.txt" ] || { echo "audio.cpp submodule missing: git submodule update --init native/audio.cpp" >&2; exit 1; }
+cmake -S "$AC" -B "$AC_BUILD" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM="android-$API" \
+  -DANDROID_STL=c++_shared \
+  -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXE_LINKER_FLAGS="$PAGE_FLAGS" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DAUDIOCPP_MODEL_SET=custom \
+  -DAUDIOCPP_MODELS=yue2 \
+  -DAUDIOCPP_DEPLOYMENT_BUILD=ON \
+  -DENGINE_ENABLE_VULKAN=OFF \
+  -DENGINE_ENABLE_OPENMP=OFF \
+  -DENGINE_ENABLE_NATIVE_CPU=OFF \
+  -DGGML_NATIVE=OFF \
+  -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
+cmake --build "$AC_BUILD" --target audiocpp_cli -j "$JOBS"
+
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp "$BUILD/ace-server" "$OUT/libace_server.so"
+cp "$AC_BUILD/bin/audiocpp_cli" "$OUT/libaudiocpp_cli.so"
 cp "$AM_BUILD/am-server" "$OUT/libam_server.so"
 cp "$BUILD"/libggml*.so "$OUT/"
 cp "$SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/"
 for f in "$OUT"/*.so; do "$LLVM/bin/llvm-strip" --strip-unneeded "$f"; done
-chmod 755 "$OUT/libace_server.so" "$OUT/libam_server.so"
+chmod 755 "$OUT/libace_server.so" "$OUT/libam_server.so" "$OUT/libaudiocpp_cli.so"
 
 # Every ELF must be 16 KB aligned (Android 15+ 16 KB page devices).
 bad=0
@@ -206,6 +234,7 @@ done
   echo "ggml_sha=$(git -C "$SRC/ggml" rev-parse HEAD)"
   echo "acemusic_sha=$(git -C "$AM" rev-parse HEAD)"
   echo "acemusic_ggml_sha=$(git -C "$AM" ls-tree HEAD ggml | awk '{print $3}')"
+  echo "audiocpp_sha=$(git -C "$AC" rev-parse HEAD)"
   echo "android_api=$API"
   echo "backends=$BACKENDS"
   echo "patches=$(cd "$HERE/patches" && ls *.patch ggml/*.patch 2>/dev/null | tr '\n' ' ')"
@@ -217,5 +246,7 @@ ls -la "$OUT"
 cat "$OUT/build-info.txt"
 echo "[build] am-server needs:"
 "$LLVM/bin/llvm-readelf" -d "$OUT/libam_server.so" | grep NEEDED || true
+echo "[build] audiocpp_cli needs:"
+"$LLVM/bin/llvm-readelf" -d "$OUT/libaudiocpp_cli.so" | grep NEEDED || true
 echo "[build] ace-server needs:"
 "$LLVM/bin/llvm-readelf" -d "$OUT/libace_server.so" | grep NEEDED || true

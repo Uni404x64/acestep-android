@@ -393,6 +393,20 @@ private fun MoreDialog(item: LibraryItem, onClose: () -> Unit, onNewTake: (() ->
             MorePage.MENU -> {
                 if (onNewTake != null) MoreRow("New take", if (item.isFlash) "Same plan, codes and seeds" else "New seed, same plan", onClick = onNewTake)
                 if (item.canFlashRerender) MoreRow("New take, my way", "Pick the steps and sound model") { page = MorePage.MY_WAY }
+                if (item.isFlash && (item.canFlashRerender || java.io.File(item.track.dir, io.github.uni404x64.synthkit404.engine.Hybrid.SEMANTIC_FILE).isFile)) {
+                    MoreRow("Re-render (Hybrid)", "Its 25 Hz codes through your YuE2 GGUFs, as a new song") {
+                        val app = SynthKitApp.instance
+                        if (!app.queue.hybridModels.ready) {
+                            Toast.makeText(context, "Add your YuE2 GGUFs first: Engine and models → Hybrid renderer", Toast.LENGTH_LONG).show()
+                            PhoneNav.startTab = PhoneNav.ENGINE
+                            Nav.tab = Tab.PHONE
+                        } else {
+                            app.queue.submitHybrid(item.track.dir, item.track.title, item.caption, item.lyrics, item.seed)
+                            Toast.makeText(context, "Re-render (Hybrid) added to the queue", Toast.LENGTH_SHORT).show()
+                        }
+                        onClose()
+                    }
+                }
                 MoreRow("Rename", "Shown in the Library and used as the file name") { page = MorePage.RENAME }
                 MoreRow("Copy prompt", null) {
                     copyPlain(context, item.caption)

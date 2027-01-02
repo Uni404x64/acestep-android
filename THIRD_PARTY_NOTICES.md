@@ -62,6 +62,23 @@ Notices).
 - No Hissyfilter weights are included or downloaded by the app: they are under the
   ACE Music v1 Flash Community License Agreement, and the user brings them.
 
+### audio.cpp (optional hybrid renderer, `libaudiocpp_cli.so`)
+- Source: https://github.com/0xShug0/audio.cpp (git submodule `native/audio.cpp`, v0.9.9),
+  built from source with its YuE2 model only (`AUDIOCPP_MODELS=yue2`), CPU only.
+- License: Apache License 2.0 — Copyright 2026 ShugoAI LLC (full text in section 5).
+  SynthKit 404 doesn't modify audio.cpp's code; it runs its CLI on the `semantic.json`
+  that Flash writes.
+- Bundled inside it, from audio.cpp's `external/` folder:
+  - ggml — MIT — Copyright (c) 2023-2026 The ggml authors
+  - cJSON — MIT — Copyright (c) 2009-2017 Dave Gamble and cJSON contributors
+  - cpp-httplib — MIT — Copyright (c) 2017 yhirose
+  - libyaml — MIT — Copyright (c) 2017-2020 Ingy döt Net, (c) 2006-2016 Kirill Simonov
+  - utf8proc — MIT ("expat"); its Unicode data tables are under the Unicode license
+  - tokenizer code from llama.cpp (`external/llama_tokenizer`) — MIT — Copyright (c) The ggml authors
+  - lz4 — BSD 2-Clause — Copyright (c) 2011-2020, Yann Collet
+  - sentencepiece — Apache License 2.0 — Copyright Google
+- No YuE2 or other weights are included or downloaded by the app; the user brings them.
+
 ### ggml
 - Upstream: https://github.com/ggml-org/ggml (pinned as a submodule of acestep.cpp)
 - License: MIT — Copyright (c) 2023-2026 The ggml authors
@@ -198,6 +215,11 @@ are under ACE Music's own license (ACE Music v1 Flash Community License Agreemen
 https://huggingface.co/ACE-Music/ACE-Music-V1-Flash). Model by ACE Music,
 https://acemusic.ai.
 
+**Hybrid renderer (optional):** no YuE2 weights are included, downloaded or linked by the
+app. Users import their own acoustic renderer and VAE GGUFs (and audio.cpp's sidecar files).
+Upstream YuE2 weights are under non-commercial licenses (CC BY-NC 4.0; the RS-FTW variants
+CC BY-NC-SA 4.0). They keep those licenses; SynthKit 404's MIT license never covers them.
+
 Audio you generate with these models is subject to the model licenses and to the
 law where you use it; SynthKit 404 makes no claim on it.
 
@@ -205,7 +227,7 @@ law where you use it; SynthKit 404 makes no claim on it.
 
 ## 5. Full license texts
 
-### MIT License (acestep.cpp, acemusic.cpp, HOT-Step-CPP, ggml, cpp-httplib, yyjson, Svelte, clsx, esm-env, devalue, ACE-Step 1.5, SynthKit 404)
+### MIT License (acestep.cpp, acemusic.cpp, HOT-Step-CPP, ggml, cpp-httplib, yyjson, cJSON, libyaml, utf8proc, llama.cpp tokenizer, Svelte, clsx, esm-env, devalue, ACE-Step 1.5, SynthKit 404)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this
 software and associated documentation files (the "Software"), to deal in the Software
@@ -237,7 +259,7 @@ CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA
 PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
 ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-### Apache License 2.0 (acemusic.cpp adapted reference code, Hissyfilter reference code, AndroidX, Compose, Media3, Kotlin, kotlinx, OkHttp, Okio, Khronos headers, Qwen3-Embedding; with LLVM Exceptions for libc++)
+### Apache License 2.0 (audio.cpp, sentencepiece, acemusic.cpp adapted reference code, Hissyfilter reference code, AndroidX, Compose, Media3, Kotlin, kotlinx, OkHttp, Okio, Khronos headers, Qwen3-Embedding; with LLVM Exceptions for libc++)
 
 ```text
                                  Apache License
@@ -460,9 +482,10 @@ entirety and only with respect to the Combined Software.
 The author(s) have dedicated all copyright and related and neighboring rights to
 minimp3 to the public domain worldwide (https://creativecommons.org/publicdomain/zero/1.0/).
 
-### BSD 2-Clause License (langid.py)
+### BSD 2-Clause License (langid.py, lz4)
 
-Copyright (c) 2011 Marco Lui. All rights reserved.
+Copyright (c) 2011 Marco Lui. All rights reserved. (langid.py)
+Copyright (c) 2011-2020, Yann Collet. All rights reserved. (lz4)
 
 Redistribution and use in source and binary forms, with or without modification,
 are permitted provided that the following conditions are met:

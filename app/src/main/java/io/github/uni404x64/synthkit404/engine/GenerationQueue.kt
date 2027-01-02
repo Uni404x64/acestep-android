@@ -74,6 +74,8 @@ data class GenJob(
     val flashReplay: JsonObject? = null,
     /** Flash re-render on another DiT file (another quant), for this job only. */
     val flashDit: String? = null,
+    /** Re-render (Hybrid): the Library folder of a Flash song whose codes YuE2 renders (no Flash run). */
+    val hybridOf: String? = null,
 )
 
 /**
@@ -142,6 +144,19 @@ class GenerationQueue(
         val backend = backendOverride ?: settings.value.backend
         val eng = engineOverride ?: if (flashReplay != null) io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC else settings.value.engineType
         _jobs.update { it + GenJob(id, request, GenState.Queued, backend, preset, eng, flashReplay, flashDit?.ifBlank { null }) }
+        channel.trySend(id)
+        return id
+    }
+
+    /**
+     * Re-render (Hybrid): a saved Flash song's 25 Hz codes through the person's YuE2 GGUFs,
+     * as a new Library entry "Title (Hybrid)". Flash doesn't run; the original stays.
+     */
+    fun submitHybrid(songDir: File, title: String, caption: String, lyrics: String, seed: Long): Long {
+        val id = ids.incrementAndGet()
+        val name = Hybrid.title(title)
+        val req = CreateRequest(caption = caption, lyrics = lyrics, title = name, seed = seed)
+        _jobs.update { it + GenJob(id, req, GenState.Queued, settings.value.backend, engine = io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC, hybridOf = songDir.absolutePath) }
         channel.trySend(id)
         return id
     }
@@ -248,6 +263,7 @@ class GenerationQueue(
         try {
             if (job.backend != settings.value.backend) settings.update { it.copy(backend = job.backend) }
             if (job.engine != settings.value.engineType) settings.update { it.copy(engineType = job.engine) }
+            if (job.hybridOf != null) { runHybridRerender(job, started); return }
             setState(id, GenState.Running("Starting engine", null, started))
             if (job.engine == io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC) {
                 // A re-render on another DiT quant swaps the file for this job only.
@@ -585,6 +601,7 @@ class GenerationQueue(
         // Not an IOException of its own: that would read as an engine crash.
         if (replayIn == null) FlashEngine.problem(req)?.let { throw EngineHttpException(400, it) }
         val steps = if (reused != null) s.flashSteps else req.steps
+        if (s.flashRenderer == Hybrid.RENDERER_HYBRID) { runFlashHybrid(job, client, started, req, seed, replayIn, reused?.first); return }
         val body = replayIn?.let { FlashEngine.rerender(it, steps, req.format, FlashEngine.hissyStrength(s)) } ?: FlashEngine.request(req, s, seed)
         engine.expectedCodes = replayIn
             ?.let { r -> FlashEngine.str(r, "music_tokens").count { it == ',' } + 1 }
@@ -635,6 +652,8 @@ class GenerationQueue(
         }
         val track = saveTrack(req, body, null, Part(audio.contentType, "audio", audio.body), latent, job.backend, took, extra)
         replay?.let { runCatching { File(track.dir, FlashEngine.REPLAY_FILE).writeText(it.toString()) } }
+        // semantic.json beside every Flash song: its 25 Hz codes, for Re-render (Hybrid)
+        replay?.let { Hybrid.semanticJson(FlashEngine.str(it, "music_tokens")) }?.let { runCatching { File(track.dir, Hybrid.SEMANTIC_FILE).writeText(it) } }
         engine.note("Render ${job.id} done in ${took / 1000}s (Flash) | " + schedInfo())
         engine.stopCapture().let { log -> if (track.dir != currentDir || !File(track.dir, GENERATION_LOG).isFile) runCatching { File(track.dir, GENERATION_LOG).writeText(log) } }
         setState(id, GenState.Done(track, took))
@@ -642,6 +661,182 @@ class GenerationQueue(
             ResultNotifier.trackReady(context, track, took)
         }
     }
+
+    val hybridModels: Hybrid.Models get() = Hybrid.Models(File(context.filesDir, "yue2"))
+
+    /**
+     * Flash with the hybrid renderer. Stage A: Flash writes the plan and the 25 Hz codes and
+     * stops (render = false, patch 0014), or the codes come from a replay. The Flash engine is
+     * then stopped so its memory is free, and Stage B renders the codes with YuE2.
+     */
+    private suspend fun runFlashHybrid(
+        job: GenJob, client: MusicEngineClient, started: Long, req: CreateRequest, seed: Long,
+        replayIn: JsonObject?, reusedFrom: String?,
+    ) {
+        val id = job.id
+        val s = settings.value
+        val models = hybridModels
+        if (!models.ready) throw EngineHttpException(400, "The hybrid renderer needs ${models.missing().joinToString()}. Add them in Settings → Engine and models, or switch Renderer back to Native Flash in Tune.")
+        var replay: JsonObject? = replayIn
+        if (replayIn == null) {
+            val body = JsonObject(FlashEngine.request(req, s, seed) + ("render" to JsonPrimitive(false)))
+            engine.expectedCodes = FlashEngine.expectedCodes(req)
+            FlashEngine.tagsAlreadySaid(req).takeIf { it.isNotEmpty() }?.let {
+                engine.note("Flash caption: tags the description already says, not added again: ${it.joinToString(", ")}")
+            }
+            engine.note("Hybrid: Flash writes the plan and the 25 Hz codes only (no DiT, no decoder)")
+            setState(id, GenState.Running(Hybrid.COMPOSING, null, started))
+            engine.note("POST /synth (Flash, codes only) ${logJson(body)}")
+            val rid = client.submitSynth(body)
+            currentRemoteId = rid
+            while (true) {
+                when (client.jobStatus(rid)) {
+                    JobStatus.DONE -> break
+                    JobStatus.FAILED -> throw EngineHttpException(500, "The Flash engine reported the job failed. See the log.")
+                    JobStatus.CANCELLED -> throw IOException("cancelled")
+                    JobStatus.UNKNOWN -> throw EngineHttpException(500, "Unknown job status")
+                    JobStatus.RUNNING -> delay(500)
+                }
+            }
+            checkCancel()
+            val res = client.jobResult(rid)
+            val parts = Multipart.parse(res.contentType, res.body)
+            replay = parts.firstOrNull { it.contentType.startsWith("application/json") }
+                ?.let { runCatching { Json.parseToJsonElement(String(it.body)).jsonObject }.getOrNull() }
+            currentRemoteId = null
+        } else {
+            engine.note(if (reusedFrom != null) "Hybrid: reusing the music codes of $reusedFrom" else "Hybrid: the codes of the saved replay (no Flash run)")
+        }
+        val tokens = FlashEngine.str(replay, "music_tokens")
+        val semantic = Hybrid.semanticJson(tokens) ?: throw EngineHttpException(500, "Flash returned no music codes for the hybrid renderer")
+        // Free Flash's memory before YuE2 loads: its process goes.
+        setState(id, GenState.Running(Hybrid.UNLOADING, null, started))
+        val before = Hybrid.memAvailableMb()
+        engine.stop()
+        delay(300)
+        val after = Hybrid.memAvailableMb()
+        engine.note("Hybrid: Flash engine stopped; MemAvailable ${before ?: "?"} MB before, ${after ?: "?"} MB after")
+        val plan = FlashEngine.str(replay, "plan")
+        val cleanReplay = replay?.let { JsonObject(it - "render") }
+        val extra = buildJsonObject {
+            put("engine", io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC)
+            put("renderer", Hybrid.RENDERER_HYBRID)
+            FlashEngine.planValue(plan, "bpm")?.toDoubleOrNull()?.let { put("bpm", it.toInt()) }
+            FlashEngine.planValue(plan, "keyscale")?.let { put("keyscale", it) }
+            put("seed", seed)
+            put("hybrid_steps", s.hybridSteps)
+            put("hybrid_guidance", s.hybridGuidance)
+            models.main()?.let { put("hybrid_model", it.name) }
+        }
+        val (audio, secs) = renderHybrid(job, semantic, req.caption, req.lyrics, seed, started)
+        val track = saveTrack(req, JsonObject(FlashEngine.request(req, s, seed) + ("renderer" to JsonPrimitive(Hybrid.RENDERER_HYBRID))), null, audio, null, job.backend,
+            System.currentTimeMillis() - started, JsonObject(extra + ("duration" to JsonPrimitive(secs))))
+        cleanReplay?.let { runCatching { File(track.dir, FlashEngine.REPLAY_FILE).writeText(it.toString()) } }
+        runCatching { File(track.dir, Hybrid.SEMANTIC_FILE).writeText(semantic) }
+        finishHybrid(job, track, started)
+    }
+
+    /** Re-render (Hybrid) of a saved Flash song: Stage B alone, from its semantic.json or replay. */
+    private suspend fun runHybridRerender(job: GenJob, started: Long) {
+        val src = File(job.hybridOf!!)
+        val models = hybridModels
+        if (!models.ready) throw EngineHttpException(400, "The hybrid renderer needs ${models.missing().joinToString()}. Add them in Settings → Engine and models.")
+        val semantic = File(src, Hybrid.SEMANTIC_FILE).takeIf { it.isFile }?.readText()
+            ?: runCatching { Json.parseToJsonElement(File(src, FlashEngine.REPLAY_FILE).readText()).jsonObject }.getOrNull()
+                ?.let { Hybrid.semanticJson(FlashEngine.str(it, "music_tokens")) }
+            ?: throw EngineHttpException(400, "This song has no saved music codes to re-render")
+        engine.note("Re-render (Hybrid) of ${src.name}: Flash doesn't run")
+        // Flash may still hold memory from the last song
+        if (engine.state.value is EngineState.Ready) {
+            val before = Hybrid.memAvailableMb()
+            engine.stop()
+            engine.note("Hybrid: Flash engine stopped; MemAvailable ${before ?: "?"} MB before, ${Hybrid.memAvailableMb() ?: "?"} MB after")
+        }
+        val s = settings.value
+        val (audio, secs) = renderHybrid(job, semantic, job.request.caption, job.request.lyrics, job.request.seed, started)
+        val from = readMeta(src) ?: JsonObject(emptyMap())
+        val extra = buildJsonObject {
+            put("engine", io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC)
+            put("renderer", Hybrid.RENDERER_HYBRID)
+            from["bpm"]?.let { put("bpm", it) }
+            from["keyscale"]?.let { put("keyscale", it) }
+            put("seed", job.request.seed)
+            put("duration", secs)
+            put("hybrid_steps", s.hybridSteps)
+            put("hybrid_guidance", s.hybridGuidance)
+            put("rerendered_from", src.name)
+            hybridModels.main()?.let { put("hybrid_model", it.name) }
+        }
+        val request = runCatching { Json.parseToJsonElement(File(src, "request.json").readText()).jsonObject }.getOrNull() ?: JsonObject(emptyMap())
+        val track = saveTrack(job.request, request, null, audio, null, job.backend, System.currentTimeMillis() - started, extra)
+        File(src, FlashEngine.REPLAY_FILE).takeIf { it.isFile }?.let { runCatching { it.copyTo(File(track.dir, FlashEngine.REPLAY_FILE), overwrite = true) } }
+        runCatching { File(track.dir, Hybrid.SEMANTIC_FILE).writeText(semantic) }
+        finishHybrid(job, track, started)
+    }
+
+    private fun finishHybrid(job: GenJob, track: Track, started: Long) {
+        val took = System.currentTimeMillis() - started
+        engine.note("Render ${job.id} done in ${took / 1000}s (hybrid) | " + schedInfo())
+        engine.stopCapture().let { log -> if (track.dir != currentDir || !File(track.dir, GENERATION_LOG).isFile) runCatching { File(track.dir, GENERATION_LOG).writeText(log) } }
+        setState(job.id, GenState.Done(track, took))
+        if (!io.github.uni404x64.synthkit404.SynthKitApp.instance.inForeground) ResultNotifier.trackReady(context, track, took)
+    }
+
+    /**
+     * Stage B: audio.cpp's YuE2 renders [semantic] (CoT off, the codes complete), then the
+     * song gets the same -16 LUFS master as Flash songs. Returns a 16-bit WAV and its length.
+     */
+    private suspend fun renderHybrid(job: GenJob, semantic: String, caption: String, lyrics: String, seed: Long, started: Long): Pair<Part, Double> =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val id = job.id
+            val s = settings.value
+            val work = File(context.cacheDir, "hybrid").apply { deleteRecursively(); mkdirs() }
+            val semanticFile = File(work, Hybrid.SEMANTIC_FILE).apply { writeText(semantic) }
+            val out = File(work, "render.wav")
+            val bin = File(EngineEnv.nativeDir(context), "libaudiocpp_cli.so")
+            if (!bin.isFile) throw EngineHttpException(500, "This build has no hybrid renderer (libaudiocpp_cli.so is missing)")
+            val threads = s.threads.coerceIn(1, 16)
+            val cmd = Hybrid.command(bin, hybridModels, semanticFile, out, caption, lyrics, seed, s.hybridSteps, s.hybridGuidance, threads)
+            engine.note("Hybrid: YuE2 renders ${"%.1f".format(Hybrid.seconds(semantic.trim('[', ']')))} s of codes, ${s.hybridSteps} steps, guidance ${s.hybridGuidance}, $threads threads, " +
+                (hybridModels.main()?.name ?: "?") + (hybridModels.vae()?.let { " + ${it.name}" } ?: " (single file)"))
+            engine.note("Hybrid: " + cmd.drop(1).joinToString(" ") { a -> if (a.length > 160) a.take(60) + "…" else a })
+            setState(id, GenState.Running(Hybrid.LOADING, null, started))
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true).directory(work)
+            pb.environment()["LD_LIBRARY_PATH"] = EngineEnv.nativeDir(context).absolutePath
+            val proc = pb.start()
+            val tail = ArrayDeque<String>()
+            val reader = Thread {
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        engine.note("[audio.cpp] $line")
+                        synchronized(tail) { tail.addLast(line); while (tail.size > 12) tail.removeFirst() }
+                        Hybrid.stageOf(line)?.let { st -> setState(id, GenState.Running(st, null, started)) }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            while (proc.isAlive) {
+                if (cancelRequested) { proc.destroy(); delay(1500); if (proc.isAlive) proc.destroyForcibly(); throw IOException("cancelled") }
+                delay(300)
+            }
+            reader.join(2000)
+            val code = proc.exitValue()
+            if (code != 0 || !out.isFile) {
+                val why = synchronized(tail) { tail.lastOrNull { it.contains("error", true) || it.contains("missing", true) || it.contains("fail", true) } ?: tail.lastOrNull() }
+                throw EngineHttpException(500, "The hybrid renderer stopped (exit $code)" + (why?.let { ": ${it.take(300)}" } ?: ""))
+            }
+            setState(id, GenState.Running(Hybrid.SAVING, null, started))
+            val pcm = io.github.uni404x64.synthkit404.audio.Wav.read(out).let { if (it.channels.size == 1) io.github.uni404x64.synthkit404.audio.Pcm(it.rate, listOf(it.channels[0], it.channels[0].copyOf())) else it }
+            if (pcm.rate == io.github.uni404x64.synthkit404.audio.Master.RATE) {
+                engine.note(io.github.uni404x64.synthkit404.audio.Master.song(pcm.channels.take(2)))
+            } else {
+                engine.note("Hybrid: ${pcm.rate} Hz output, kept as rendered (the master is for 48 kHz)")
+            }
+            val done = File(work, "track.wav")
+            io.github.uni404x64.synthkit404.audio.Wav.write16(done, io.github.uni404x64.synthkit404.audio.Pcm(pcm.rate, pcm.channels.take(2)))
+            val bytes = done.readBytes()
+            work.deleteRecursively()
+            Part("audio/wav", "audio", bytes) to pcm.seconds
+        }
 
     /** The newest Library song with Flash music codes: its folder name and replay request. */
     private fun lastFlashReplay(): Pair<String, JsonObject>? =

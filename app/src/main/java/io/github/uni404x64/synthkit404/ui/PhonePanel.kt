@@ -340,6 +340,7 @@ private fun EngineAndSpeed(onGo: (Int) -> Unit) {
                 if (s.isFlash) {
                     FlashAttribution(Modifier.padding(horizontal = 6.dp))
                     FlashPanel(s)
+                    HybridPanel()
                 }
                 ModelsSection(flash = s.isFlash)
             }
