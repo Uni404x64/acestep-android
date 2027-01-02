@@ -52,18 +52,6 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
 
     private const val STATE_HEADER = "\n\nCurrent track:\n"
 
-    /**
-     * Small talk to send a bot before the prompt, so it writes as if mid-chat. In a blind read of 32
-     * songs by a 4B model, the best lyrics came from a chat that had one silly exchange and then a
-     * dare to make the song good. Nothing here names a sound, a mood or a song.
-     */
-    val WARM_UPS = listOf(
-        "random question before we start: what's the dumbest thing you've ever heard of somebody setting on fire by accident?",
-        "quick one first: what's the pettiest reason two neighbors ever ended up in court?",
-        "before the real stuff: what's the worst excuse anybody ever gave for being late to work?",
-        "okay weird one first: what's something completely normal that would be terrifying if it was twice as big?",
-    )
-
     private const val FINAL_LINE = ""
 
     private val pretty = Json { prettyPrint = true }

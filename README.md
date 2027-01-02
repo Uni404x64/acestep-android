@@ -37,8 +37,6 @@ Go to Settings → Engine and models → + Add model and paste a Hugging Face re
 
 **Fresh engine for every song (both engines):** each song starts on a new engine process, like the first one after opening the app. Batch → **Repeat test** renders one song three times and gives each a fingerprint (Library → More → Details), so you can see whether your phone carries anything over. Turn it off in Settings → Engine and models.
 
-**BYOB warm-up (optional):** BYOB → Copy a warm-up gives you a silly question to send your chatbot first. Let it answer, then paste the AI prompt in the same chat.
-
 **Flash and your words:** Flash normally rewrites your description before it makes the music. **Keep my description** (Create → Tune, on by default) sends it on word for word, and Batch → **Lock test** makes the same song with and without it so you can hear which you like. Flash has its own BYOB prompt: the chatbot only lists what you asked for, and the app writes the description from that list. Lyrics can go past upstream's 4,096 characters. The sound model itself reads about 6,000 to 8,000 characters of English and about 3,500 of Japanese, Korean or Chinese, and BYOB warns you past that.
 
 **Flash A/B tests:** Create → Tune → Reuse the last song's music renders the newest Flash song's music codes, plan and seeds again, so the LM doesn't run and only the engine side (DiT, decoder, de-hiss, steps, backend) changes. Tune → Nerd knobs has the Flash LM's sampling (temperature, Top-P, Top-K, repetition penalty and its window); the log's `[Sampling]` lines show what ran.

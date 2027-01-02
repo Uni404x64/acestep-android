@@ -99,12 +99,6 @@ fun ByobSheet(onClose: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
         }
-        GhostButton("👋 Copy a warm-up (optional)", onClick = {
-            copyPlain(context, Byob.WARM_UPS.random())
-            toast("Send this first and let it answer. Then paste the AI prompt in the same chat.")
-        }, modifier = Modifier.fillMaxWidth())
-        DimText("Want better lyrics? Start a new chat, send the warm-up, let it answer, then paste the AI prompt and tell it to make " +
-            "this one good in your own words.")
         if (ui.byobEngine) DimText("⚙ Engine overrides are on (Settings → Under the hood): the prompt also teaches your AI the engine settings.")
         DimText(
             if (ui.byobIncludeSettings) "Iterate: your current prompt, lyrics, tags, duration, BPM, key, meter and language ride along. " +
