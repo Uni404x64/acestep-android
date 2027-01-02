@@ -94,9 +94,9 @@ fun ByobBannerHost() {
         val rep = r ?: return@AnimatedVisibility
         val edge = if (!rep.ok) p.red else if (rep.rejected.isEmpty() && rep.warnings.isEmpty()) p.green else p.yellow
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            Modifier.fillMaxWidth().clip(themedShape(14.dp))
                 .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.96f)))
-                .border(1.dp, edge.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                .border(1.dp, edge.copy(alpha = 0.7f), themedShape(14.dp))
                 .clickable {
                     copyPlain(context, rep.text())
                     Toast.makeText(context, "BYOB report copied", Toast.LENGTH_SHORT).show()

@@ -361,7 +361,7 @@ private fun SongRow(
 private fun ActionTile(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
     val p = LocalPalette.current
     Column(
-        modifier.defaultMinSize(minHeight = 64.dp).clip(RoundedCornerShape(12.dp)).background(p.surface2)
+        modifier.defaultMinSize(minHeight = 64.dp).clip(themedShape(12.dp)).background(p.surface2)
             .clickable(onClick = onClick).padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -446,7 +446,7 @@ private fun MoreDialog(item: LibraryItem, onClose: () -> Unit, onNewTake: (() ->
 private fun MoreRow(title: String, detail: String?, color: Color? = null, onClick: () -> Unit) {
     val p = LocalPalette.current
     Column(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(themedShape(10.dp))
             .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {

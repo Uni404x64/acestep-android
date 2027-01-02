@@ -72,7 +72,7 @@ fun TagsSheet(onDone: () -> Unit) {
         OutlinedTextField(
             value = query, onValueChange = { query = it },
             placeholder = { Text("Filter tags") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth(), colors = glassFieldColors(), shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(), colors = glassFieldColors(), shape = themedShape(12.dp),
         )
         LazyColumn(
             Modifier.weight(1f),

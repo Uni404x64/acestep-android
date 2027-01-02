@@ -42,9 +42,71 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import io.github.uni404x64.synthkit404.ui.theme.LocalPalette
+import io.github.uni404x64.synthkit404.ui.theme.Palette
 import io.github.uni404x64.synthkit404.ui.theme.Mono
 import io.github.uni404x64.synthkit404.ui.theme.SectionStyle
+
+/** The shape for a panel, card, field or button: the theme's corner radius, else [default]. */
+@Composable
+@ReadOnlyComposable
+fun themedShape(default: Dp): Shape = RoundedCornerShape(LocalPalette.current.cornerRadius ?: default)
+
+/** An outline at the theme's width; none at 0 (Compose would draw 0 dp as a hairline). */
+fun Modifier.themedBorder(p: Palette, color: Color, shape: Shape): Modifier =
+    if (p.borderWidth <= 0.dp) this else border(p.borderWidth, color, shape)
+
+private fun Outline.toPath(): Path = when (this) {
+    is Outline.Rectangle -> Path().apply { addRect(rect) }
+    is Outline.Rounded -> Path().apply { addRoundRect(roundRect) }
+    is Outline.Generic -> path
+}
+
+/**
+ * Outer glow: a blur outside the shape only (BlurMaskFilter OUTER), so translucent glass
+ * shows nothing of it inside. Put it before clip(). Radius 0 adds no modifier, so it
+ * costs nothing. Path and paint are cached until the size or the theme changes.
+ */
+fun Modifier.themedGlow(p: Palette, shape: Shape, on: Boolean = true): Modifier =
+    if (!on || p.glowRadius <= 0.dp || p.glowColor.alpha <= 0f) this else drawWithCache {
+        val path = shape.createOutline(size, layoutDirection, this).toPath().asAndroidPath()
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = p.glowColor.toArgb()
+            maskFilter = android.graphics.BlurMaskFilter(p.glowRadius.toPx(), android.graphics.BlurMaskFilter.Blur.OUTER)
+        }
+        onDrawBehind { drawIntoCanvas { it.nativeCanvas.drawPath(path, paint) } }
+    }
+
+/**
+ * Inner shadow: a blurred stroke along the edge, kept inside the shape. Drawn over the
+ * content, at the edges only. Blur and spread 0 add no modifier.
+ */
+fun Modifier.themedInset(p: Palette, shape: Shape): Modifier =
+    if (p.insetBlur <= 0.dp && p.insetSpread <= 0.dp) this else drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this).toPath()
+        val native = outline.asAndroidPath()
+        val blur = p.insetBlur.toPx()
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = maxOf(2f * p.insetSpread.toPx(), 1f) + blur
+            color = p.insetColor.toArgb()
+            if (blur > 0f) maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        onDrawWithContent {
+            drawContent()
+            clipPath(outline) { drawIntoCanvas { it.nativeCanvas.drawPath(native, paint) } }
+        }
+    }
 
 /**
  * Glass card: translucent panel color (Panel Opacity slider) + thin accent
@@ -59,11 +121,14 @@ fun GlassCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalPalette.current
+    val shape = themedShape(radius)
     Column(
         modifier
-            .clip(RoundedCornerShape(radius))
+            .themedGlow(p, shape)
+            .clip(shape)
             .background(p.glass)
-            .border(1.dp, p.border, RoundedCornerShape(radius))
+            .themedInset(p, shape)
+            .themedBorder(p, p.border, shape)
             .padding(padding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content,
@@ -94,7 +159,8 @@ fun GradientButton(
     Box(
         modifier
             .defaultMinSize(minHeight = 50.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .themedGlow(p, themedShape(14.dp), on = enabled)
+            .clip(themedShape(14.dp))
             .background(if (enabled) brush else Brush.horizontalGradient(listOf(p.surface2, p.surface2)))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -125,15 +191,15 @@ fun GhostButton(
     if (filled) {
         Button(
             onClick = onClick, enabled = enabled, modifier = modifier.defaultMinSize(minHeight = 48.dp),
-            shape = RoundedCornerShape(12.dp),
+            shape = themedShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = c, contentColor = if (p.light) Color.White else Color.Black),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         ) { Text(text, fontWeight = FontWeight.SemiBold) }
     } else {
         OutlinedButton(
             onClick = onClick, enabled = enabled, modifier = modifier.defaultMinSize(minHeight = 48.dp),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, c.copy(alpha = if (enabled) 0.55f else 0.2f)),
+            shape = themedShape(12.dp),
+            border = if (p.borderWidth <= 0.dp) null else BorderStroke(p.borderWidth, c.copy(alpha = if (enabled) 0.55f else 0.2f)),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = c),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         ) { Text(text, fontWeight = FontWeight.SemiBold) }
@@ -152,12 +218,13 @@ fun Pill(
     centered: Boolean = false,
 ) {
     val p = LocalPalette.current
-    val shape = RoundedCornerShape(50)
+    val shape = p.cornerRadius?.let { RoundedCornerShape(it) } ?: RoundedCornerShape(50)
     val base = modifier
         .defaultMinSize(minHeight = 40.dp)
+        .themedGlow(p, shape, on = selected)
         .clip(shape)
-        .background(if (selected) p.accent.copy(alpha = 0.16f) else p.surface.copy(alpha = 0.6f))
-        .border(1.dp, if (selected) p.accent else p.border, shape)
+        .background(if (selected) p.accent.copy(alpha = 0.16f) else p.surface.copy(alpha = p.surface.alpha * 0.6f))
+        .themedBorder(p, if (selected) p.accent else p.border, shape)
     val clickable = if (onLongClick != null) {
         base.combinedClickableCompat(onClick, onLongClick)
     } else {
@@ -180,8 +247,8 @@ fun glassFieldColors(): TextFieldColors {
         focusedContainerColor = p.input,
         unfocusedContainerColor = p.input,
         disabledContainerColor = p.input,
-        focusedBorderColor = p.borderActive,
-        unfocusedBorderColor = p.border,
+        focusedBorderColor = if (p.borderWidth <= 0.dp) Color.Transparent else p.borderActive,
+        unfocusedBorderColor = if (p.borderWidth <= 0.dp) Color.Transparent else p.border,
         focusedLabelColor = p.accent,
         unfocusedLabelColor = p.text2,
         cursorColor = p.accent,
@@ -203,17 +270,19 @@ fun GridField(
     placeholder: String = "",
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val p = LocalPalette.current
+    val shape = themedShape(12.dp)
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label, maxLines = 1) },
         placeholder = { Text(placeholder, maxLines = 1) },
         singleLine = true,
-        modifier = modifier,
+        modifier = modifier.themedInset(p, shape),
         textStyle = TextStyle(fontFamily = if (numeric) Mono else null, fontSize = 14.sp),
         keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Decimal else KeyboardType.Text),
         colors = glassFieldColors(),
-        shape = RoundedCornerShape(12.dp),
+        shape = shape,
         trailingIcon = trailing,
     )
 }
@@ -247,9 +316,11 @@ fun PanelDialog(title: String, onClose: () -> Unit, content: @Composable ColumnS
     ) {
         Column(
             Modifier.fillMaxWidth().systemBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 24.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .themedGlow(p, themedShape(18.dp))
+                .clip(themedShape(18.dp))
                 .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.96f)))
-                .border(1.dp, p.border, RoundedCornerShape(18.dp)),
+                .themedInset(p, themedShape(18.dp))
+                .themedBorder(p, p.border, themedShape(18.dp)),
         ) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, color = p.accent, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f),

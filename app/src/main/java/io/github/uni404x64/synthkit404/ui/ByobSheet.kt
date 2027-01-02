@@ -112,7 +112,7 @@ fun ByobSheet(onClose: () -> Unit) {
             placeholder = { Text("Paste the JSON your AI gave you") },
             modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 12,
             textStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp),
-            colors = glassFieldColors(), shape = RoundedCornerShape(12.dp),
+            colors = glassFieldColors(), shape = themedShape(12.dp),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GhostButton("📋 Paste", onClick = {

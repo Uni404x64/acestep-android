@@ -92,7 +92,7 @@ fun CustomizePanel() {
         if (byobOpen) {
             GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
                 DimText("Ask any AI for a theme with Copy Spec, then paste its JSON. rain, accent and bg are needed; it can also set the six " +
-                    "custom colors, Speed, Panel Opacity and Background Blur.")
+                    "custom colors and every Glass, Shape and glow slider.")
                 OutlinedTextField(
                     value = byobText, onValueChange = { byobText = it }, modifier = Modifier.fillMaxWidth(),
                     textStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp), colors = glassFieldColors(),
@@ -110,9 +110,12 @@ fun CustomizePanel() {
                         } else {
                             set { ThemeByob.apply(it, t) }
                             byobOpen = false
-                            val msg = if (t.ignored.isEmpty()) "Custom theme applied"
-                                else "Custom theme applied. Skipped: " + t.ignored.joinToString("; ")
-                            Toast.makeText(context, msg, if (t.ignored.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                            val extra = buildList {
+                                if (t.ignored.isNotEmpty()) add("Skipped: " + t.ignored.joinToString("; "))
+                                addAll(t.notes)
+                            }
+                            val msg = (listOf("Custom theme applied") + extra).joinToString(". ")
+                            Toast.makeText(context, msg, if (extra.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                         }
                     }, modifier = Modifier.weight(1f))
                 }
@@ -138,12 +141,48 @@ fun CustomizePanel() {
         }
 
         SectionHeader("Glass")
-        LabeledSlider("Panel Opacity", "${ui.panelOpacity}%", ui.panelOpacity.toFloat(), ThemeByob.OPACITY_MIN.toFloat()..ThemeByob.OPACITY_MAX.toFloat()) { v -> set { it.copy(panelOpacity = v.toInt()) } }
+        LabeledSlider("Panel Opacity", "${ui.panelOpacity}%", ui.panelOpacity.toFloat(), 0f..100f) { v -> set { it.copy(panelOpacity = v.toInt()) } }
+        OptionalSlider("Surface Opacity", ui.surfaceOpacity, 100, 0..100, "%") { v -> set { it.copy(surfaceOpacity = v) } }
+        OptionalSlider("Inputs Opacity", ui.inputsOpacity, 100, 0..100, "%") { v -> set { it.copy(inputsOpacity = v) } }
+        OptionalSlider("Borders Opacity", ui.bordersOpacity, 100, 0..100, "%") { v -> set { it.copy(bordersOpacity = v) } }
+        if (ui.panelOpacity < 30 || (ui.surfaceOpacity ?: 100) < 30 || (ui.inputsOpacity ?: 100) < 30) {
+            DimText("Below 30% text can get hard to read over the moving background.")
+        }
         LabeledSlider("Background Blur", "${ui.blurDp}dp", ui.blurDp.toFloat(), 0f..24f) { v -> set { it.copy(blurDp = v.toInt()) } }
         DimText(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Blur applies to the background animation only, never to panels."
             else "Blur needs Android 12 or newer; it does nothing on this phone.",
         )
+
+        SectionHeader("Shape and glow") {
+            val custom = ui.cornerRadius != null || ui.borderWidth != null || ui.insetBlur > 0 || ui.insetSpread > 0 ||
+                ui.insetColor.isNotEmpty() || ui.glowRadius > 0 || ui.glowColor.isNotEmpty() || ui.glowOpacity != UiState().glowOpacity
+            if (custom) {
+                Text("Reset", color = p.red, fontSize = 13.sp, modifier = Modifier.clickable {
+                    set {
+                        val d = UiState()
+                        it.copy(cornerRadius = null, borderWidth = null, insetBlur = 0, insetSpread = 0, insetColor = "",
+                            glowRadius = 0, glowOpacity = d.glowOpacity, glowColor = "")
+                    }
+                }.padding(10.dp))
+            }
+        }
+        OptionalSlider("Corner Radius", ui.cornerRadius, 16, 0..24, "dp") { v -> set { it.copy(cornerRadius = v) } }
+        OptionalSlider("Border Width", ui.borderWidth, 1, 0..4, "dp") { v -> set { it.copy(borderWidth = v) } }
+        LabeledSlider("Inset Shadow Blur", "${ui.insetBlur}dp", ui.insetBlur.toFloat(), 0f..24f) { v -> set { it.copy(insetBlur = v.toInt()) } }
+        LabeledSlider("Inset Shadow Spread", "${ui.insetSpread}dp", ui.insetSpread.toFloat(), 0f..12f) { v -> set { it.copy(insetSpread = v.toInt()) } }
+        LabeledSlider("Glow Radius", if (ui.glowRadius == 0) "Off" else "${ui.glowRadius}dp", ui.glowRadius.toFloat(), 0f..24f) { v -> set { it.copy(glowRadius = v.toInt()) } }
+        LabeledSlider("Glow Opacity", "${ui.glowOpacity}%", ui.glowOpacity.toFloat(), 0f..100f) { v -> set { it.copy(glowOpacity = v.toInt()) } }
+        GridRow {
+            ColorField("Inset Color", ui.insetColor, Modifier.weight(1f)) { v ->
+                if (v.isBlank()) set { it.copy(insetColor = "") } else ThemeByob.hex(v)?.let { h -> set { it.copy(insetColor = h) } }
+            }
+            ColorField("Glow Color", ui.glowColor, Modifier.weight(1f)) { v ->
+                if (v.isBlank()) set { it.copy(glowColor = "") } else ThemeByob.hex(v)?.let { h -> set { it.copy(glowColor = h) } }
+            }
+        }
+        DimText("Corners and borders reach panels, cards, fields and buttons. Inset shadow and glow: 0 = off and costs nothing. " +
+            "Blank colors = black shadow, accent glow.")
 
         SectionHeader("Custom colors") {
             if (ui.customColors.isNotEmpty()) {
@@ -194,6 +233,13 @@ fun LabeledSlider(label: String, value: String, v: Float, range: ClosedFloatingP
             colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border),
         )
     }
+}
+
+/** A slider whose null value means "Default": shown at [default] until moved. */
+@Composable
+private fun OptionalSlider(label: String, value: Int?, default: Int, range: IntRange, unit: String, onChange: (Int) -> Unit) {
+    LabeledSlider(label, value?.let { "$it$unit" } ?: "Default", (value ?: default).toFloat(),
+        range.first.toFloat()..range.last.toFloat()) { v -> onChange(v.toInt()) }
 }
 
 @Composable

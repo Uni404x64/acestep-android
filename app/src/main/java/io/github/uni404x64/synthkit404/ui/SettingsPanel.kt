@@ -107,7 +107,7 @@ private fun TuneScreen() {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Used for your next song", color = p.text2, fontSize = 14.sp, modifier = Modifier.weight(1f))
             Box(
-                Modifier.defaultMinSize(minHeight = 44.dp).clip(RoundedCornerShape(10.dp))
+                Modifier.defaultMinSize(minHeight = 44.dp).clip(themedShape(10.dp))
                     .clickable {
                         app.workspace.updateGen { GenSettings() }
                         if (flashOn) app.settings.update {
@@ -167,7 +167,7 @@ private fun TuneScreen() {
             if (flashOn) {
                 RowDivider()
                 Row(
-                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(themedShape(12.dp))
                         .clickable { app.settings.update { it.copy(flashLockCaption = !it.flashLockCaption) } }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -180,7 +180,7 @@ private fun TuneScreen() {
                 }
                 RowDivider()
                 Row(
-                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(themedShape(12.dp))
                         .clickable { app.settings.update { it.copy(flashReuseCodes = !it.flashReuseCodes) } }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -195,7 +195,7 @@ private fun TuneScreen() {
             if (!flashOn) {
                 RowDivider()
                 Row(
-                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(themedShape(12.dp))
                         .clickable { app.settings.update { it.copy(skipLm = !it.skipLm) } }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -369,7 +369,7 @@ private fun TuneScreen() {
 private fun NavRow(title: String, value: String, modifier: Modifier = Modifier, detail: String? = null, onClick: () -> Unit) {
     val p = LocalPalette.current
     Row(
-        modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(12.dp))
+        modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(themedShape(12.dp))
             .clickable(onClick = onClick).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

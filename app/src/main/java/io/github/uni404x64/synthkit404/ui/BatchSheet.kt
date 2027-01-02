@@ -102,7 +102,7 @@ fun BatchSheet(onClose: () -> Unit) {
                         onValueChange = { v -> prompts = prompts.toMutableList().also { it[i] = v } },
                         placeholder = { Text("Song ${i + 1} description") },
                         modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 4,
-                        colors = glassFieldColors(), shape = RoundedCornerShape(12.dp),
+                        colors = glassFieldColors(), shape = themedShape(12.dp),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -131,7 +131,7 @@ fun BatchSheet(onClose: () -> Unit) {
                     placeholder = { Text("Paste 2 to 5 JSON blocks") },
                     modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 12,
                     textStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp),
-                    colors = glassFieldColors(), shape = RoundedCornerShape(12.dp),
+                    colors = glassFieldColors(), shape = themedShape(12.dp),
                 )
                 GhostButton("📋 Paste", onClick = {
                     val clip = readClipboard(context)

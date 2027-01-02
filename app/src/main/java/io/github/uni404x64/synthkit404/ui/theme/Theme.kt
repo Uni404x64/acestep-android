@@ -13,6 +13,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.uni404x64.synthkit404.data.UiState
 
@@ -52,6 +54,14 @@ data class Palette(
     val text: Color,
     val text2: Color,
     val text3: Color,
+    /** Theme geometry (Customize → Shape and glow). null radius = each component's own. */
+    val cornerRadius: Dp? = null,
+    val borderWidth: Dp = 1.dp,
+    val insetBlur: Dp = 0.dp,
+    val insetSpread: Dp = 0.dp,
+    val insetColor: Color = Color.Black,
+    val glowRadius: Dp = 0.dp,
+    val glowColor: Color = Color.Transparent,
 ) {
     val glass: Color get() = panelBase.copy(alpha = panelAlpha)
 }
@@ -88,8 +98,9 @@ fun buildPalette(ui: UiState): Palette {
     val bgTheme = custom?.let { hexOrNull(it.bg) } ?: preset.bg
     val c = ui.customColors
     fun o(key: String, def: Color) = hexOrNull(c[key]) ?: def
-    val alpha = ui.panelOpacity.coerceIn(30, 100) / 100f
-    return if (!ui.light) {
+    val alpha = ui.panelOpacity.coerceIn(0, 100) / 100f
+    fun Color.at(op: Int?) = if (op == null) this else copy(alpha = op.coerceIn(0, 100) / 100f)
+    return (if (!ui.light) {
         Palette(
             light = false,
             bg = bgTheme,
@@ -132,6 +143,19 @@ fun buildPalette(ui: UiState): Palette {
             text = o("text", hex("#151826")),
             text2 = o("text2", hex("#4a5068")),
             text3 = hex("#6b7088"),   // ~4.9:1 on white (was #8b90a8, ~3.3:1)
+        )
+    }).let { pal ->
+        pal.copy(
+            surface = pal.surface.at(ui.surfaceOpacity),
+            input = pal.input.at(ui.inputsOpacity),
+            border = pal.border.at(ui.bordersOpacity),
+            cornerRadius = ui.cornerRadius?.coerceIn(0, 24)?.dp,
+            borderWidth = (ui.borderWidth ?: 1).coerceIn(0, 4).dp,
+            insetBlur = ui.insetBlur.coerceIn(0, 24).dp,
+            insetSpread = ui.insetSpread.coerceIn(0, 12).dp,
+            insetColor = hexOrNull(ui.insetColor) ?: Color.Black,
+            glowRadius = ui.glowRadius.coerceIn(0, 24).dp,
+            glowColor = (hexOrNull(ui.glowColor) ?: pal.accent).copy(alpha = ui.glowOpacity.coerceIn(0, 100) / 100f),
         )
     }
 }

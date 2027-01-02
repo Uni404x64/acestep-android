@@ -379,8 +379,8 @@ private fun GroupLabel(text: String) {
 private fun ProblemCard(pr: Problem) {
     val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.yellow.copy(alpha = 0.10f))
-            .border(1.dp, p.yellow.copy(alpha = 0.7f), RoundedCornerShape(16.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().clip(themedShape(16.dp)).background(p.yellow.copy(alpha = 0.10f))
+            .border(1.dp, p.yellow.copy(alpha = 0.7f), themedShape(16.dp)).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -389,7 +389,7 @@ private fun ProblemCard(pr: Problem) {
         }
         Spacer(Modifier.width(10.dp))
         Box(
-            Modifier.defaultMinSize(minHeight = 44.dp, minWidth = 64.dp).clip(RoundedCornerShape(12.dp)).background(p.yellow)
+            Modifier.defaultMinSize(minHeight = 44.dp, minWidth = 64.dp).clip(themedShape(12.dp)).background(p.yellow)
                 .clickable(onClick = pr.fix).padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center,
         ) { Text(pr.action, color = Color.Black, fontWeight = FontWeight.Bold) }
@@ -400,7 +400,7 @@ private fun ProblemCard(pr: Problem) {
 private fun ListRow(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
     val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clip(themedShape(12.dp))
             .clickable(onClick = onClick).padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -418,7 +418,7 @@ private fun ListRow(icon: ImageVector, title: String, detail: String, onClick: (
 private fun SwitchListRow(icon: ImageVector, title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clip(themedShape(12.dp))
             .clickable { onChange(!checked) }.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -436,7 +436,7 @@ private fun SwitchListRow(icon: ImageVector, title: String, detail: String, chec
 private fun RadioListRow(title: String, detail: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 60.dp).clip(themedShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick).padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
             .alpha(if (enabled) 1f else 0.5f),
         verticalAlignment = Alignment.CenterVertically,

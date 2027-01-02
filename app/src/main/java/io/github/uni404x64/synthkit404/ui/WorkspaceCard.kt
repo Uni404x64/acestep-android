@@ -238,8 +238,8 @@ fun WorkspaceCard(
                     }
                     Row(
                         Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, p.borderActive, RoundedCornerShape(12.dp))
+                            .clip(themedShape(12.dp))
+                            .themedBorder(p, p.borderActive, themedShape(12.dp))
                             .clickable(enabled = !importing) { picker.launch(arrayOf("audio/*")) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -309,7 +309,7 @@ fun WorkspaceCard(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = glassFieldColors(),
-                shape = RoundedCornerShape(12.dp),
+                shape = themedShape(12.dp),
                 textStyle = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
             )
 
@@ -334,7 +334,7 @@ fun WorkspaceCard(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 3,
                     colors = glassFieldColors(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = themedShape(12.dp),
                     textStyle = TextStyle(fontSize = 15.sp),
                 )
                 Row(
@@ -377,7 +377,7 @@ fun WorkspaceCard(
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 4,
                     colors = glassFieldColors(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = themedShape(12.dp),
                     textStyle = TextStyle(fontFamily = Mono, fontSize = 13.sp),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -460,8 +460,8 @@ fun WorkspaceCard(
                     }
                     GradientButton(label, onClick = { menuOpen = false; generate() }, modifier = Modifier.weight(1f).height(52.dp))
                     Box(
-                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, p.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        Modifier.size(52.dp).clip(themedShape(14.dp))
+                            .border(1.dp, p.accent.copy(alpha = 0.55f), themedShape(14.dp))
                             .clickable(onClickLabel = "More ways to generate") { menuOpen = !menuOpen },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -480,17 +480,17 @@ fun WorkspaceCard(
 @Composable
 private fun ModeSwitch(mode: String, onPick: (String) -> Unit) {
     val p = LocalPalette.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = themedShape(14.dp)
     Row(
-        Modifier.fillMaxWidth().clip(shape).background(p.surface.copy(alpha = 0.7f)).border(1.dp, p.border, shape).padding(3.dp),
+        Modifier.fillMaxWidth().clip(shape).background(p.surface.copy(alpha = p.surface.alpha * 0.7f)).themedBorder(p, p.border, shape).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         MODES.forEach { (id, label) ->
             val on = mode == id
             Box(
-                Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(11.dp))
+                Modifier.weight(1f).height(44.dp).clip(themedShape(11.dp))
                     .background(if (on) p.accent.copy(alpha = 0.18f) else Color.Transparent)
-                    .then(if (on) Modifier.border(1.dp, p.accent, RoundedCornerShape(11.dp)) else Modifier)
+                    .then(if (on) Modifier.border(1.dp, p.accent, themedShape(11.dp)) else Modifier)
                     .clickable { onPick(id) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -516,7 +516,7 @@ private fun FieldLabel(text: String, trailing: @Composable () -> Unit) {
 private fun SmallAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     val p = LocalPalette.current
     Box(
-        Modifier.defaultMinSize(minHeight = 44.dp, minWidth = 44.dp).clip(RoundedCornerShape(10.dp))
+        Modifier.defaultMinSize(minHeight = 44.dp, minWidth = 44.dp).clip(themedShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -536,9 +536,9 @@ private fun TuneSummary(g: io.github.uni404x64.synthkit404.data.GenSettings, onO
         "Key" to g.keyScale.trim().ifBlank { "Auto" },
         "Language" to g.vocalLanguage.trim().ifBlank { "Auto" },
     )
-    val shape = RoundedCornerShape(14.dp)
+    val shape = themedShape(14.dp)
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(shape).background(p.glass).border(1.dp, p.border, shape)
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(shape).background(p.glass).themedBorder(p, p.border, shape)
             .clickable(onClickLabel = "Open Tune", onClick = onOpen).padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -576,7 +576,7 @@ private fun AttentionCard(
 private fun MenuRow(title: String, detail: String, selected: Boolean, onClick: () -> Unit) {
     val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).clip(themedShape(10.dp))
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

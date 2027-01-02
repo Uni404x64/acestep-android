@@ -93,7 +93,7 @@ fun DraftEditor(job: GenJob, onClose: () -> Unit) {
                         value = rawText, onValueChange = { rawText = it },
                         modifier = Modifier.fillMaxWidth(), minLines = 12,
                         textStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp),
-                        colors = glassFieldColors(), shape = RoundedCornerShape(12.dp),
+                        colors = glassFieldColors(), shape = themedShape(12.dp),
                     )
                 } else {
                     TEXT_FIELDS.forEach { (k, label) ->
@@ -101,7 +101,7 @@ fun DraftEditor(job: GenJob, onClose: () -> Unit) {
                             value = str(k), onValueChange = { set(k, it) }, label = { Text(label) },
                             modifier = Modifier.fillMaxWidth(), minLines = if (k == "lyrics") 6 else 2,
                             textStyle = TextStyle(fontFamily = if (k == "lyrics") Mono else null, fontSize = 13.sp),
-                            colors = glassFieldColors(), shape = RoundedCornerShape(12.dp),
+                            colors = glassFieldColors(), shape = themedShape(12.dp),
                         )
                     }
                     META_FIELDS.chunked(2).forEach { pair ->

@@ -97,9 +97,9 @@ fun NowPlayingBar() {
     val frac = if (dur > 0) (player.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(themedShape(14.dp))
             .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.92f)))
-            .border(1.dp, p.border, RoundedCornerShape(14.dp))
+            .themedBorder(p, p.border, themedShape(14.dp))
             .pointerInput(Unit) {
                 var dy = 0f
                 detectVerticalDragGestures(
