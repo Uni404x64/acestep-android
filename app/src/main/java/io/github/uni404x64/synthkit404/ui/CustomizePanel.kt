@@ -42,26 +42,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
-import io.github.uni404x64.synthkit404.data.ThemeColors
+import io.github.uni404x64.synthkit404.data.ThemeByob
 import io.github.uni404x64.synthkit404.data.UiState
 import io.github.uni404x64.synthkit404.ui.theme.LocalPalette
 import io.github.uni404x64.synthkit404.ui.theme.Mono
 import io.github.uni404x64.synthkit404.ui.theme.PRESETS
 import io.github.uni404x64.synthkit404.ui.theme.hexOrNull
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
-private const val THEME_SPEC = """Create a color theme for a dark music generation UI. Return ONLY a JSON object with these 3 hex color fields:
-- rain: particle/trail color (the animated background elements)
-- accent: UI highlight color (buttons, active states, links)
-- bg: page background color (should be very dark, near-black)
-
-Example: {"rain":"#ff00ff","accent":"#ff69b4","bg":"#0a0015"}
-
-Rules: bg must be very dark (#000-#1a range). rain and accent should complement each other. All values must be hex strings."""
-
+// Same order as before; the keys are the ones a BYOB theme sets (ThemeByob.COLOR_KEYS).
 private val CUSTOM_KEYS = listOf(
     "panel" to "Panel", "text" to "Text", "text2" to "Text Dim",
     "border" to "Borders", "surface" to "Surface", "input" to "Inputs",
@@ -103,7 +91,8 @@ fun CustomizePanel() {
         }
         if (byobOpen) {
             GlassCard(Modifier.fillMaxWidth(), padding = 12.dp) {
-                DimText("Ask any AI for a theme, then paste its JSON: {\"rain\":\"#hex\",\"accent\":\"#hex\",\"bg\":\"#hex\"}")
+                DimText("Ask any AI for a theme with Copy Spec, then paste its JSON. rain, accent and bg are needed; it can also set the six " +
+                    "custom colors, Speed, Panel Opacity and Background Blur.")
                 OutlinedTextField(
                     value = byobText, onValueChange = { byobText = it }, modifier = Modifier.fillMaxWidth(),
                     textStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp), colors = glassFieldColors(),
@@ -111,17 +100,19 @@ fun CustomizePanel() {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GhostButton("📋 Copy Spec", onClick = {
-                        copyPlain(context, THEME_SPEC)
+                        copyPlain(context, ThemeByob.SPEC)
                         Toast.makeText(context, "Theme spec copied", Toast.LENGTH_SHORT).show()
                     }, modifier = Modifier.weight(1f))
                     GhostButton("Apply", filled = true, onClick = {
-                        val t = parseTheme(byobText)
+                        val t = ThemeByob.parse(byobText)
                         if (t == null) {
                             Toast.makeText(context, "Need rain, accent and bg as hex colors", Toast.LENGTH_LONG).show()
                         } else {
-                            set { it.copy(customTheme = t, themeId = "custom") }
+                            set { ThemeByob.apply(it, t) }
                             byobOpen = false
-                            Toast.makeText(context, "Custom theme applied", Toast.LENGTH_SHORT).show()
+                            val msg = if (t.ignored.isEmpty()) "Custom theme applied"
+                                else "Custom theme applied. Skipped: " + t.ignored.joinToString("; ")
+                            Toast.makeText(context, msg, if (t.ignored.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                         }
                     }, modifier = Modifier.weight(1f))
                 }
@@ -147,7 +138,7 @@ fun CustomizePanel() {
         }
 
         SectionHeader("Glass")
-        LabeledSlider("Panel Opacity", "${ui.panelOpacity}%", ui.panelOpacity.toFloat(), 30f..100f) { v -> set { it.copy(panelOpacity = v.toInt()) } }
+        LabeledSlider("Panel Opacity", "${ui.panelOpacity}%", ui.panelOpacity.toFloat(), ThemeByob.OPACITY_MIN.toFloat()..ThemeByob.OPACITY_MAX.toFloat()) { v -> set { it.copy(panelOpacity = v.toInt()) } }
         LabeledSlider("Background Blur", "${ui.blurDp}dp", ui.blurDp.toFloat(), 0f..24f) { v -> set { it.copy(blurDp = v.toInt()) } }
         DimText(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "Blur applies to the background animation only, never to panels."
@@ -160,7 +151,7 @@ fun CustomizePanel() {
                     modifier = Modifier.clickable { set { it.copy(customColors = emptyMap()) } }.padding(10.dp))
             }
         }
-        DimText("Everything the theme doesn't touch. Hex like #0e101c; blank = default.")
+        DimText("A BYOB theme can set these too. Hex like #0e101c; blank = default.")
         CUSTOM_KEYS.chunked(2).forEach { pair ->
             GridRow {
                 pair.forEach { (key, label) ->
@@ -216,11 +207,3 @@ private fun ColorField(label: String, value: String, modifier: Modifier, onChang
         },
     )
 }
-
-private fun parseTheme(raw: String): ThemeColors? = runCatching {
-    var s = raw.trim().replace(Regex("^```[a-zA-Z]*\\s*"), "").replace(Regex("\\s*```$"), "")
-    s = s.replace('\'', '"').replace(Regex("""([{,]\s*)(\w+)\s*:"""), "$1\"$2\":")
-    val o = Json.parseToJsonElement(s).jsonObject
-    fun h(k: String) = o[k]?.jsonPrimitive?.contentOrNull?.takeIf { hexOrNull(it) != null }
-    ThemeColors(rain = h("rain") ?: return null, accent = h("accent") ?: return null, bg = h("bg") ?: return null)
-}.getOrNull()
