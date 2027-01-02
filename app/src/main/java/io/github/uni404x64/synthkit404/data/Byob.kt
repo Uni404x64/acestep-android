@@ -50,26 +50,19 @@ ACE-Step 1.5 input. One json code block (default: 1 track). Only output multiple
 New track: all fields. Edit: changed fields only. The last five accept null = engine picks.
 """.trim()
 
-    // ACE Music Flash reads a described caption and lyrics where "" means an instrumental, and it
-    // sounds cleaner with few tags (Uni's S25 test, 2027-01-01). Same JSON fields, so the applier is shared.
-    private val FLASH_SYSTEM_PROMPT = """
-ACE Music Flash input. One json code block (default: 1 track). Only output multiple blocks (up to 5) if I explicitly ask for a batch or multiple tracks.
-
-"title": the song's name, a few words; required on every new track
-"test_label": name shown in the Batch list and the paste report
-"prompt": the sound in 1-2 concrete sentences (genre, mood, instruments, voice), or a short tag list
-"tags": [strings], optional, 0-3 at most; added after the prompt. Fewer tags sound cleaner
-"lyrics": section markers like [Verse 1 - short arrangement note], [Chorus - full band]; "" = instrumental (Flash doesn't write lyrics)
-"audio_duration": 15-240 seconds
-"bpm": 30-300
-"key_scale": "<A-G, optional # or b> <major|minor>"
-"time_signature": "2/4", "3/4", "4/4", "6/8"
-"vocal_language": en, ja, ko, es, fr, de, zh, pt, ru (51 codes in all)
-
-New track: all fields. Edit: changed fields only. The last five accept null = engine picks.
-""".trim()
-
     private const val STATE_HEADER = "\n\nCurrent track:\n"
+
+    /**
+     * Small talk to send a bot before the prompt, so it writes as if mid-chat. In a blind read of 32
+     * songs by a 4B model, the best lyrics came from a chat that had one silly exchange and then a
+     * dare to make the song good. Nothing here names a sound, a mood or a song.
+     */
+    val WARM_UPS = listOf(
+        "random question before we start: what's the dumbest thing you've ever heard of somebody setting on fire by accident?",
+        "quick one first: what's the pettiest reason two neighbors ever ended up in court?",
+        "before the real stuff: what's the worst excuse anybody ever gave for being late to work?",
+        "okay weird one first: what's something completely normal that would be terrifying if it was twice as big?",
+    )
 
     private const val FINAL_LINE = ""
 
@@ -83,7 +76,7 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
      */
     fun prompt(includeSettings: Boolean, ws: Workspace, engine: String? = null, flash: Boolean = false): String {
         val state = if (includeSettings) STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), snapshot(ws)) else ""
-        return (if (flash) FLASH_SYSTEM_PROMPT else SYSTEM_PROMPT) + state + engine.orEmpty() + FINAL_LINE
+        return (if (flash) FlashByob.systemPrompt(ws, includeSettings) else SYSTEM_PROMPT) + state + engine.orEmpty() + FINAL_LINE
     }
 
     /** Creative fields only, with real JSON types (null = auto). No engine fields. */
@@ -136,9 +129,36 @@ New track: all fields. Edit: changed fields only. The last five accept null = en
         val repaired = repair(s)
         val el = runCatching { Json.parseToJsonElement(repaired) }
             .recoverCatching { lenient.parseToJsonElement(repaired) }
+            .recoverCatching { Json.parseToJsonElement(repair(mendLyrics(s))) }
+            .recoverCatching { Json.parseToJsonElement(repair(mendLyrics((fenced ?: cleaned).substring(a).trimEnd('`', ' ', '\r', '\n') + "\n}"))) }
             .getOrThrow()
         if (el is JsonArray) return el.firstOrNull { it is JsonObject }?.jsonObject ?: throw IllegalArgumentException("no JSON object found")
         return el.jsonObject
+    }
+
+    private val LYRICS_START = Regex("\"lyrics\"\\s*:\\s*\"")
+    private val AFTER_LYRICS = Regex("^\\s*(,\\s*\"[a-z_]+\"\\s*:|\\}[\\s}]*$)")
+
+    /**
+     * Only for a block that doesn't parse: a bot that closes the lyrics after every
+     * section, or quotes someone inside them. The string ends at the first quote with
+     * another field or the end of the block behind it. Quotes before that are dropped
+     * at a line's end and escaped elsewhere, and spare closing braces go.
+     */
+    internal fun mendLyrics(src: String): String {
+        val from = (LYRICS_START.find(src) ?: return src).range.last + 1
+        var end = from
+        while (true) {
+            end = src.indexOf('"', end)
+            if (end < 0) return src
+            if (src[end - 1] != '\\' && AFTER_LYRICS.containsMatchIn(src.substring(end + 1))) break
+            end++
+        }
+        val body = src.substring(from, end)
+            .replace(Regex("(?<!\\\\)\"(?=[ \\t,]*(\\r?\\n|$))"), "")
+            .replace(Regex("(?<!\\\\)\""), "\\\\\"")
+        val rest = src.substring(end + 1)
+        return src.substring(0, from) + body + "\"" + if (rest.trim().all { it == '}' || it.isWhitespace() }) "}" else rest
     }
 
     /**

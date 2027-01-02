@@ -168,7 +168,9 @@ fun WorkspaceCard(
                 Nav.tab = Tab.PHONE
                 return
             }
-            app.queue.submit(ws.copy(mode = "text2music", adapter = "", pauseAfterDraft = false).toRequest())
+            val req = ws.copy(mode = "text2music", adapter = "", pauseAfterDraft = false).toRequest()
+            if (!app.settings.value.flashReuseCodes) io.github.uni404x64.synthkit404.engine.FlashEngine.problem(req)?.let { toast(it); return }
+            app.queue.submit(req)
             if (generating) toast("Added to the queue")
             return
         }

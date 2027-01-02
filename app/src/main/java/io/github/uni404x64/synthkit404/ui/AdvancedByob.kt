@@ -92,7 +92,7 @@ fun ByobBannerHost() {
         modifier = Modifier.statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         val rep = r ?: return@AnimatedVisibility
-        val edge = if (!rep.ok) p.red else if (rep.rejected.isEmpty()) p.green else p.yellow
+        val edge = if (!rep.ok) p.red else if (rep.rejected.isEmpty() && rep.warnings.isEmpty()) p.green else p.yellow
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                 .background(p.panelBase.copy(alpha = maxOf(p.panelAlpha, 0.96f)))
@@ -115,7 +115,13 @@ fun ByobBannerHost() {
                     if (rep.rejected.isNotEmpty()) {
                         Text("✗ ${rep.rejected.size} rejected", color = p.red, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
+                    if (rep.warnings.isNotEmpty()) {
+                        Text("⚠ ${rep.warnings.size} to check", color = p.yellow, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                     Text("tap to copy report", color = p.text3, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                rep.warnings.firstOrNull()?.let {
+                    Text(it, color = p.text2, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
             IconButton(onClick = { ByobBanner.report = null }) {

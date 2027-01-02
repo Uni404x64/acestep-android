@@ -148,17 +148,28 @@ class EngineController(
         }
     }
 
-    /** Returns a client for a running engine, starting or restarting it if needed. */
-    suspend fun ensureRunning(): MusicEngineClient = lock.withLock {
+    /** Jobs the running process has taken since it started. 0 = nothing ran on it yet. */
+    @Volatile private var jobsOnProcess = 0
+
+    /**
+     * Returns a client for a running engine, starting or restarting it if needed.
+     * With "Fresh engine for every song" on, a process that already took a job is
+     * replaced first: the models are loaded per job anyway, and no buffer, NPU
+     * session or memory map can carry over. [fresh] overrides the setting for one job.
+     */
+    suspend fun ensureRunning(fresh: Boolean? = null): MusicEngineClient = lock.withLock {
         val s = settings.value
         val st = _state.value
         val p = process
-        if (st is EngineState.Ready && p != null && p.isAlive && sameLaunch(startedWith, s) && !modelsChanged) {
+        val used = jobsOnProcess > 0 && (fresh ?: s.freshEngine)
+        if (st is EngineState.Ready && p != null && p.isAlive && sameLaunch(startedWith, s) && !modelsChanged && !used) {
+            jobsOnProcess++
             return@withLock client!!
         }
+        if (used && p?.isAlive == true) note("Fresh engine: replacing the process that made the last song")
         modelsChanged = false
         stopLocked()
-        startLocked(s)
+        startLocked(s).also { jobsOnProcess = 1 }
     }
 
     suspend fun stop() = lock.withLock { stopLocked() }
@@ -167,7 +178,7 @@ class EngineController(
     suspend fun restart(): MusicEngineClient = lock.withLock {
         stopLocked()
         modelsChanged = false
-        startLocked(settings.value)
+        startLocked(settings.value).also { jobsOnProcess = 1 }
     }
 
     /** Kill now (used by Cancel when the server does not let go, and to reclaim RAM). */

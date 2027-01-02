@@ -112,7 +112,7 @@ private fun TuneScreen() {
                         app.workspace.updateGen { GenSettings() }
                         if (flashOn) app.settings.update {
                             it.copy(flashSteps = 0, flashTemperature = 0f, flashTopK = 0, flashTopP = 0f, flashPenalty = 0f,
-                                flashWindow = -1, flashReuseCodes = false)
+                                flashWindow = -1, flashReuseCodes = false, flashLockCaption = true)
                         }
                     }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
@@ -165,6 +165,19 @@ private fun TuneScreen() {
                 NavRow("File", if (g.format == "mp3") "MP3" else "WAV", Modifier.weight(1f)) { sheet = TuneSheet.FILE }
             }
             if (flashOn) {
+                RowDivider()
+                Row(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable { app.settings.update { it.copy(flashLockCaption = !it.flashLockCaption) } }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Keep my description", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Hint("Uses your words exactly. Off, Flash rewrites them first and can drop instruments or change the style. Descriptions under ${FlashEngine.LOCK_MIN_WORDS} words are always rewritten.")
+                    }
+                    Switch(checked = es.flashLockCaption, onCheckedChange = { v -> app.settings.update { it.copy(flashLockCaption = v) } })
+                }
                 RowDivider()
                 Row(
                     Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp).clip(RoundedCornerShape(12.dp))

@@ -107,3 +107,20 @@ names the first nodes a device graph leaves on the CPU. Each job also logs its l
 model sampling per stage (`[Sampling] plan: temperature ..., top_k ..., top_p ...,
 repetition_penalty ..., penalty_window ...`), or `[Sampling] none` when the request brings
 its music codes.
+
+## 0012-text-limit.patch
+
+`src/prompt.h`, `src/render.h`. Upstream refuses a caption plus lyrics past 4096 characters. That
+is a plain `prompt[:4096]` in the reference code, not a size of the model. It is now 12000, a
+sanity check. What does run out is the DiT's lyric condition, 2048 tokens (about 6300 to 8500
+characters of English, 3400 to 3700 of Japanese, Korean or Chinese), which was cut in silence:
+`[Render] WARNING` now says so. Tested with one 5504 character rap, sung to its last line.
+
+## 0013-decoder-f32-kernels-on-cpu.patch
+
+`src/audio-decoder.h`, the same change as `../patches/0005` made for ACE-Step's VAE: on a CPU
+backend the decoder's conv kernels stay F32 instead of F16, so they take tinyBLAS and
+`../patches/ggml/0004`. GPU and NPU keep F16. 698 MB of weights instead of 353 MB while the
+decoder is loaded. On a 2 core x86 PC with this app's ggml settings, 48 real latent frames went
+from 88.0 s to 18.9 s (4.6x), output at 68 dB, the F16 rounding. The S25 still needs a run.
+`ACE_DECODER_WEIGHTS=f16|f32` forces one; the load log names it.

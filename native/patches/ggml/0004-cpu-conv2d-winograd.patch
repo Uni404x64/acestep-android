@@ -1,0 +1,322 @@
+SynthKit 404: ggml_conv_2d_direct on the CPU, same results with less work.
+
+Flash's audio decoder is 98% CONV_2D on the CPU. Three changes, all in GGML_OP_CONV_2D:
+- Kernels 3 wide in F32 (stride 1): Winograd F(4, 3) along the width, half the multiplies.
+  ACE_CONV_WINOGRAD=0 turns it off. 115 dB or more from the plain path.
+- Kernels with up to 4 output channels: each tap adds a scaled source row, no im2col.
+- im2col goes channel by channel over 16 patches and copies whole kernel rows (bit-identical).
+
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index 9c51955..35af538 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -3128,6 +3128,9 @@ struct ggml_cplan ggml_graph_plan(
+                 case GGML_OP_CONV_3D:
+                     {
+                         cur = GGML_IM2COL_WORK_SIZE;
++                        if (node->op == GGML_OP_CONV_2D && ggml_conv_2d_use_winograd(node)) {
++                            cur += ggml_conv_2d_winograd_kernel_size(node);
++                        }
+                     } break;
+                 case GGML_OP_CONV_TRANSPOSE_2D:
+                     {
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index b38297b..c025235 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -7501,6 +7501,193 @@ void ggml_compute_forward_col2im_1d(
+ // ggml_compute_forward_conv_2d
+ 
+ 
++// SynthKit 404 (native/patches/ggml/0004): 3-wide convs with half the multiplies, Winograd F(4, 3) along
++// the width. Six GEMMs on transformed rows give four outputs each, where im2col needs twelve taps.
++// Needs F32 kernels (the transform loses too much in F16); ACE_CONV_WINOGRAD=0 turns it off.
++bool ggml_conv_2d_use_winograd(const ggml_tensor * dst) {
++    static const bool on = [] {
++        const char * e = getenv("ACE_CONV_WINOGRAD");
++        return !e || strcmp(e, "0") != 0;
++    }();
++    const ggml_tensor * kernel = dst->src[0];
++    const ggml_tensor * src    = dst->src[1];
++    return on && kernel->type == GGML_TYPE_F32 && kernel->ne[0] == 3 && src->nb[0] == sizeof(float) &&
++           dst->op_params[0] == 1 && dst->op_params[1] == 1 && dst->op_params[4] == 1 && dst->op_params[5] == 1 &&
++           dst->ne[0] >= 16 && dst->ne[0] * dst->ne[1] >= 1024;
++}
++
++size_t ggml_conv_2d_winograd_kernel_size(const ggml_tensor * dst) {
++    const ggml_tensor * k = dst->src[0];
++    return 6 * k->ne[1] * k->ne[2] * k->ne[3] * sizeof(float);
++}
++
++static void ggml_compute_forward_conv_2d_winograd(const ggml_compute_params * params, ggml_tensor * dst) {
++    const ggml_tensor * kernel = dst->src[0];
++    const ggml_tensor * src    = dst->src[1];
++    const int32_t       pad_x = dst->op_params[2], pad_y = dst->op_params[3];
++    const int64_t       kh = kernel->ne[1], c_in = kernel->ne[2], c_out = kernel->ne[3];
++    const int64_t       src_w = src->ne[0], src_h = src->ne[1];
++    const int64_t       dst_w = dst->ne[0], dst_h = dst->ne[1];
++    const int64_t       row   = kh * c_in;  // values of one transformed patch, per point
++    const int64_t       tiles = (dst_w + 3) / 4;
++    const int64_t       total = dst->ne[3] * dst_h * tiles;
++    const int           ith = params->ith, nth = params->nth;
++
++    float *       kt    = (float *) params->wdata;  // [6][c_out][row]
++    const size_t  ksize = ggml_conv_2d_winograd_kernel_size(dst);
++    char *        tmp   = (char *) params->wdata + ksize;
++    const size_t  space = params->wsize - ksize;
++    const int64_t per   = (int64_t) (space / (6 * (size_t) (row + c_out) * sizeof(float)));
++    const int64_t batch = per > 8 ? per / 8 * 8 : per;
++    GGML_ASSERT(batch > 0);
++
++    for (int64_t oc = ith; oc < c_out; oc += nth) {
++        const float * g = (const float *) kernel->data + oc * row * 3;
++        float *       o[6];
++        for (int k = 0; k < 6; k++) {
++            o[k] = kt + (k * c_out + oc) * row;
++        }
++        for (int64_t i = 0; i < row; i++) {
++            const float a = g[3 * i], b = g[3 * i + 1], c = g[3 * i + 2];
++            o[0][i] = a * (1.0f / 4);
++            o[1][i] = (a + b + c) * (-1.0f / 6);
++            o[2][i] = (a - b + c) * (-1.0f / 6);
++            o[3][i] = a * (1.0f / 24) + b * (1.0f / 12) + c * (1.0f / 6);
++            o[4][i] = a * (1.0f / 24) - b * (1.0f / 12) + c * (1.0f / 6);
++            o[5][i] = c;
++        }
++    }
++    ggml_barrier(params->threadpool);
++
++    std::vector<float> gather((size_t) (6 * row));
++    std::vector<float> result((size_t) (4 * c_out));
++    float *            in  = (float *) tmp;                        // [6][batch][row]
++    float *            out = (float *) tmp + 6 * batch * row;      // [6][batch][c_out]
++
++    for (int64_t start = 0; start < total; start += batch) {
++        const int64_t n     = std::min(batch, total - start);
++        const int64_t share = (n + nth - 1) / nth;
++        const int64_t lo    = std::min(ith * share, n);
++        const int64_t hi    = std::min(lo + share, n);
++
++        for (int64_t i = lo; i < hi; i++) {
++            const int64_t p  = start + i;
++            const int64_t x0 = (p % tiles) * 4 - pad_x;
++            const int64_t y0 = (p / tiles) % dst_h - pad_y;
++            const char *  sb = (const char *) src->data + (p / tiles / dst_h) * src->nb[3];
++            float *       d  = gather.data();
++            const bool    inside = x0 >= 0 && x0 + 6 <= src_w;
++            for (int64_t ic = 0; ic < c_in; ic++) {
++                for (int64_t ky = 0; ky < kh; ky++) {
++                    const int64_t at = ic * kh + ky;
++                    const int64_t y  = y0 + ky;
++                    if (y < 0 || y >= src_h) {
++                        for (int k = 0; k < 6; k++) {
++                            d[k * row + at] = 0.0f;
++                        }
++                        continue;
++                    }
++                    const float * s = (const float *) (sb + ic * src->nb[2] + y * src->nb[1]);
++                    for (int k = 0; k < 6; k++) {
++                        const int64_t x = x0 + k;
++                        d[k * row + at] = inside || (x >= 0 && x < src_w) ? s[x] : 0.0f;
++                    }
++                }
++            }
++            const float * d0 = d, *d1 = d + row, *d2 = d + 2 * row, *d3 = d + 3 * row, *d4 = d + 4 * row, *d5 = d + 5 * row;
++            float *       a0 = in + i * row, *a1 = a0 + batch * row, *a2 = a1 + batch * row, *a3 = a2 + batch * row,
++                  *a4 = a3 + batch * row, *a5 = a4 + batch * row;
++            for (int64_t v = 0; v < row; v++) {
++                const float p1 = d4[v] - 4 * d2[v], q1 = d3[v] - 4 * d1[v];
++                const float p2 = d4[v] - d2[v], q2 = 2 * (d3[v] - d1[v]);
++                a0[v] = 4 * d0[v] - 5 * d2[v] + d4[v];
++                a1[v] = p1 + q1;
++                a2[v] = p1 - q1;
++                a3[v] = p2 + q2;
++                a4[v] = p2 - q2;
++                a5[v] = 4 * d1[v] - 5 * d3[v] + d5[v];
++            }
++        }
++        ggml_barrier(params->threadpool);
++
++        for (int k = 0; k < 6; k++) {
++            ggml_call_mul_mat(GGML_TYPE_F32, GGML_TYPE_F32, params, n, c_out, row, in + k * batch * row,
++                              kt + k * c_out * row, out + k * batch * c_out);
++            ggml_barrier(params->threadpool);
++        }
++
++        for (int64_t i = lo; i < hi; i++) {
++            const int64_t p  = start + i;
++            const int64_t x0 = (p % tiles) * 4;
++            const int64_t y  = (p / tiles) % dst_h;
++            char *        db = (char *) dst->data + (p / tiles / dst_h) * dst->nb[3] + y * dst->nb[1];
++            const float * m0 = out + i * c_out, *m1 = m0 + batch * c_out, *m2 = m1 + batch * c_out, *m3 = m2 + batch * c_out,
++                        *m4 = m3 + batch * c_out, *m5 = m4 + batch * c_out;
++            float * r0 = result.data(), *r1 = r0 + c_out, *r2 = r1 + c_out, *r3 = r2 + c_out;
++            for (int64_t c = 0; c < c_out; c++) {
++                const float a = m1[c] + m2[c], b = m1[c] - m2[c], e = m3[c] + m4[c], f = m3[c] - m4[c];
++                r0[c] = m0[c] + a + e;
++                r1[c] = b + 2 * f;
++                r2[c] = a + 4 * e;
++                r3[c] = b + 8 * f + m5[c];
++            }
++            const int64_t cols = std::min<int64_t>(4, dst_w - x0);
++            for (int64_t c = 0; c < c_out; c++) {
++                float * o = (float *) (db + c * dst->nb[2]) + x0;
++                for (int64_t k = 0; k < cols; k++) {
++                    o[k] = r0[k * c_out + c];
++                }
++            }
++        }
++        ggml_barrier(params->threadpool);
++    }
++}
++
++// A conv with a few output channels (the last one of an audio decoder): each tap adds a scaled source
++// row to the output row. im2col would build a patch of kernel x channels values for so few outputs.
++static bool ggml_conv_2d_use_rows(const ggml_tensor * dst) {
++    const ggml_tensor * kernel = dst->src[0];
++    const ggml_tensor * src    = dst->src[1];
++    return kernel->type == GGML_TYPE_F32 && kernel->ne[3] <= 4 && kernel->ne[0] > 1 && dst->ne[0] >= 32 &&
++           src->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float) && dst->op_params[0] == 1 && dst->op_params[1] == 1 &&
++           dst->op_params[4] == 1 && dst->op_params[5] == 1;
++}
++
++static void ggml_compute_forward_conv_2d_rows(const ggml_compute_params * params, ggml_tensor * dst) {
++    const ggml_tensor * kernel = dst->src[0];
++    const ggml_tensor * src    = dst->src[1];
++    const int64_t       pad_x = dst->op_params[2], pad_y = dst->op_params[3];
++    const int64_t       kw = kernel->ne[0], kh = kernel->ne[1], c_in = kernel->ne[2], c_out = kernel->ne[3];
++    const int64_t       src_w = src->ne[0], src_h = src->ne[1], dst_w = dst->ne[0], dst_h = dst->ne[1];
++    const int64_t       rows  = dst_h * dst->ne[3];
++    const int64_t       share = (rows + params->nth - 1) / params->nth;
++    const int64_t       lo = std::min(params->ith * share, rows), hi = std::min(lo + share, rows);
++
++    for (int64_t r = lo; r < hi; r++) {
++        const int64_t y = r % dst_h, n = r / dst_h;
++        for (int64_t oc = 0; oc < c_out; oc++) {
++            float * out = (float *) ((char *) dst->data + n * dst->nb[3] + oc * dst->nb[2] + y * dst->nb[1]);
++            memset(out, 0, dst_w * sizeof(float));
++            const float * w = (const float *) kernel->data + oc * c_in * kh * kw;
++            for (int64_t ic = 0; ic < c_in; ic++) {
++                for (int64_t ky = 0; ky < kh; ky++, w += kw) {
++                    const int64_t sy = y + ky - pad_y;
++                    if (sy < 0 || sy >= src_h) {
++                        continue;
++                    }
++                    const float * s =
++                        (const float *) ((const char *) src->data + n * src->nb[3] + ic * src->nb[2] + sy * src->nb[1]);
++                    for (int64_t kx = 0; kx < kw; kx++) {
++                        const int64_t shift = kx - pad_x;  // out[x] += w * s[x + shift]
++                        const int64_t x0 = std::max<int64_t>(0, -shift), x1 = std::min(dst_w, src_w - shift);
++                        ggml_vec_mad_f32((int) (x1 - x0), out + x0, s + x0 + shift, w[kx]);
++                    }
++                }
++            }
++        }
++    }
++}
++
+ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params,
+                                               const ggml_tensor *         kernel,  // [KW, KH, IC, OC]
+                                               const ggml_tensor *         src,     // [W, H, C, N]
+@@ -7556,32 +7743,41 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+         const int64_t patch_start       = patch_start_batch + params->ith * patch_per_thread;
+         const int64_t patch_end         = std::min(patch_start + patch_per_thread, patch_end_batch);
+ 
+-        //im2col for a patch
+-        for (int64_t p = patch_start; p < patch_end; ++p) {
+-            const int64_t  batch_n     =  p / (dst_w * dst_h);
+-            const int64_t  src_x       = (p / dst_w) % dst_h;
+-            const int64_t  src_y       =  p % dst_w;
+-
+-            const float * src_base = (const float *)((const char *)src_data + batch_n * src->nb[3]);
+-            float *       dst_row  = (float *) tmp + (p % patches_per_batch) * knl_n;
+-
++        // im2col, SynthKit 404 (native/patches/ggml/0004): a few patches at a time and channel by channel,
++        // so neighbours read the same source rows from cache, and whole kernel rows are copied when they
++        // lie inside the source. Same values as one bounds check per element.
++        const int64_t patch_block = 16;
++        const bool    row_copy    = dilation_x == 1 && src->nb[0] == sizeof(float);
++        for (int64_t pb = patch_start; pb < patch_end; pb += patch_block) {
++            const int64_t pe = std::min(pb + patch_block, patch_end);
+             for (int64_t ic = 0; ic < c_in; ++ic) {
+-                for (int64_t ky = 0; ky < knl_h; ++ky) {
+-                    for (int64_t kx = 0; kx < knl_w; ++kx) {
+-                        const int64_t sy = src_x * stride_y + ky * dilation_y - pad_y;
+-                        const int64_t sx = src_y * stride_x + kx * dilation_x - pad_x;
+-
+-                        int64_t dst_idx = ic * (knl_h * knl_w) + ky * knl_w + kx;
+-
+-                        float src_val;
+-                        if (sy < 0 || sy >= src_h || sx < 0 || sx >= src_w) {
+-                            src_val = 0.0f;
+-                        } else {
+-                            const float * src_ptr = (const float *)((const char *)src_base + sx * src->nb[0] + sy * src->nb[1] + ic * src->nb[2]);
+-                            src_val               = *src_ptr;
++                for (int64_t p = pb; p < pe; ++p) {
++                    const int64_t n       = p / (dst_w * dst_h);
++                    const int64_t sy0     = ((p / dst_w) % dst_h) * stride_y - pad_y;
++                    const int64_t sx0     = (p % dst_w) * stride_x - pad_x;
++                    const char *  src_c   = (const char *) src_data + n * src->nb[3] + ic * src->nb[2];
++                    float *       out     = (float *) tmp + (p % patches_per_batch) * knl_n + ic * (knl_h * knl_w);
++                    const bool    inside  = row_copy && sx0 >= 0 && sx0 + knl_w <= src_w;
++                    for (int64_t ky = 0; ky < knl_h; ++ky, out += knl_w) {
++                        const int64_t sy = sy0 + ky * dilation_y;
++                        if (sy < 0 || sy >= src_h) {
++                            for (int64_t kx = 0; kx < knl_w; ++kx) {
++                                out[kx] = 0.0f;
++                            }
++                            continue;
++                        }
++                        const char * row = src_c + sy * src->nb[1];
++                        if (inside) {
++                            const float * s = (const float *) row + sx0;
++                            for (int64_t kx = 0; kx < knl_w; ++kx) {
++                                out[kx] = s[kx];
++                            }
++                            continue;
++                        }
++                        for (int64_t kx = 0; kx < knl_w; ++kx) {
++                            const int64_t sx = sx0 + kx * dilation_x;
++                            out[kx] = sx < 0 || sx >= src_w ? 0.0f : *(const float *) (row + sx * src->nb[0]);
+                         }
+-
+-                        dst_row[dst_idx] = src_val;
+                     }
+                 }
+             }
+@@ -7622,6 +7818,14 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+ void ggml_compute_forward_conv_2d(
+         const ggml_compute_params * params,
+         ggml_tensor * dst) {
++    if (ggml_conv_2d_use_winograd(dst)) {
++        ggml_compute_forward_conv_2d_winograd(params, dst);
++        return;
++    }
++    if (ggml_conv_2d_use_rows(dst)) {
++        ggml_compute_forward_conv_2d_rows(params, dst);
++        return;
++    }
+ 
+     const ggml_tensor * src0 = dst->src[0];
+     const ggml_tensor * src1 = dst->src[1];
+diff --git a/src/ggml-cpu/ops.h b/src/ggml-cpu/ops.h
+index 2219b72..f1a0a20 100644
+--- a/src/ggml-cpu/ops.h
++++ b/src/ggml-cpu/ops.h
+@@ -22,6 +22,16 @@ static const size_t CACHE_LINE_SIZE_F32 = CACHE_LINE_SIZE/sizeof(float);
+ // Work buffer size for im2col operations in CONV2D
+ #define GGML_IM2COL_WORK_SIZE (16 * 1024 * 1024)
+ 
++// SynthKit 404 (native/patches/ggml/0004)
++#ifdef __cplusplus
++extern "C" {
++#endif
++bool   ggml_conv_2d_use_winograd(const struct ggml_tensor * dst);
++size_t ggml_conv_2d_winograd_kernel_size(const struct ggml_tensor * dst);
++#ifdef __cplusplus
++}
++#endif
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif

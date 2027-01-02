@@ -71,6 +71,7 @@ object FlashEngine {
      */
     fun request(req: CreateRequest, s: EngineSettings, seed: Long): JsonObject = buildJsonObject {
         put("caption", caption(req))
+        if (lockCaption(req, s)) put("use_cot_caption", false)
         put("lyrics", lyrics(req.lyrics))
         if (req.durationSec > 0) put("duration", req.durationSec.coerceIn(10, 600).toDouble())
         if (req.bpm > 0) put("bpm", req.bpm.coerceIn(30, 300).toDouble())
@@ -86,6 +87,65 @@ object FlashEngine {
         put("hissyfilter_strength", hissyStrength(s))
         musicSampling(s)?.let { put("music_sampling", it) }
     }
+
+    /**
+     * Characters of caption + lyrics the engine accepts (prompt.h LM_USER_PROMPT_MAX less its "# Caption" / "# Lyric"
+     * headings). Upstream stops at 4096, a plain cut in the reference code; patches-acemusic/0012 lifts it.
+     */
+    const val TEXT_MAX = 12000 - 21
+
+    /** Lyric tokens the sound model reads (prompt.h DIT_LYRIC_LIMIT). Past it the engine drops the end of the lyrics. */
+    const val LYRIC_TOKENS = 2048
+    private const val PLAN_CAPTION_MAX = 2048
+
+    /** A style and a voice is enough to keep. Anything shorter names too little to build a song on. */
+    const val LOCK_MIN_WORDS = 3
+
+    /** What BYOB writes when nothing was asked for: never kept, so Flash picks a style of its own each time. */
+    const val OPEN_VOCAL = "A song with vocals"
+    const val OPEN_INSTRUMENTAL = "Instrumental"
+
+    /**
+     * Whether the plan keeps the caption as written (use_cot_caption false).
+     * Left to itself the LM rewrites it, and the sound model only reads the
+     * rewrite, which often loses an instrument or the genre.
+     */
+    fun lockCaption(req: CreateRequest, s: EngineSettings): Boolean {
+        if (!(req.flashLock ?: s.flashLockCaption)) return false
+        val c = caption(req)
+        if (c.trim(' ', '.').let { it == OPEN_VOCAL || it == OPEN_INSTRUMENTAL }) return false
+        return wordCount(c) >= LOCK_MIN_WORDS && c.codePointCount(0, c.length) <= PLAN_CAPTION_MAX
+    }
+
+    /** Words, counting two characters as one in scripts written without spaces. */
+    private fun wordCount(t: String): Int {
+        val dense = t.count { Character.UnicodeScript.of(it.code) in DENSE_SCRIPTS }
+        return t.split(Regex("""\s+""")).count { w -> w.any { it.isLetterOrDigit() } } + dense / 2
+    }
+
+    private val DENSE_SCRIPTS = setOf(Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA,
+        Character.UnicodeScript.KATAKANA, Character.UnicodeScript.THAI)
+
+    /** Why Flash can't render this request, or null. Checked before the LM runs: past the limit it cuts the lyrics' end. */
+    fun problem(req: CreateRequest): String? {
+        val caption = caption(req)
+        if (caption.isBlank()) return "Describe the sound first: Flash needs a description"
+        val text = caption + lyrics(req.lyrics)
+        val over = text.codePointCount(0, text.length) - TEXT_MAX
+        return if (over > 0) "Description and lyrics are $over characters too long for Flash (limit $TEXT_MAX)" else null
+    }
+
+    /** About how many tokens lyrics take: measured 3.1 to 4.2 letters each in Latin script, 2.8 in Cyrillic, 1.7 to 1.8 in CJK. */
+    fun lyricTokens(lyrics: String): Int {
+        val dense = lyrics.count { Character.UnicodeScript.of(it.code).let { s -> s in DENSE_SCRIPTS || s == Character.UnicodeScript.HANGUL } }
+        val latin = lyrics.count { it.code < 0x250 }
+        return (dense / 1.5 + latin / 3.5 + (lyrics.length - dense - latin) / 2.6).toInt()
+    }
+
+    private val TAG_LINE = Regex("""^(\[[^\]]+]\s*)+$""")
+
+    /** Lines Flash sings: not blank and not only [tags]. */
+    fun sungLines(l: String): Int = l.lines().map { it.trim() }.count { it.isNotEmpty() && !TAG_LINE.matches(it) }
 
     /** Release recipe of the music stage (acemusic.cpp sampling.h), shown when a knob is on Auto. */
     const val MUSIC_TEMPERATURE = 1.0f
@@ -141,21 +201,34 @@ object FlashEngine {
      * tags it doesn't already say, as one short list. Tags that only repeat a
      * field the request already carries (tempo, key, metre) are left out.
      * Without a description the tags alone are the caption; with neither, an
-     * instrumental is captioned "instrumental" as on ACE-Step.
+     * instrumental is captioned "instrumental" as on ACE-Step. Tags that say
+     * what not to play ("no drums") are left out.
      */
     fun caption(req: CreateRequest): String {
         if (req.uiPrompt.isBlank() && req.uiTags.isEmpty()) return req.caption.trim()
         val prompt = req.uiPrompt.trim().replace(Regex("""\s+"""), " ").trim(',', ' ')
         val said = prompt.lowercase()
-        val tags = req.uiTags.map { it.trim().trim(',') }.filter { it.isNotEmpty() && !META_TAG.matches(it) }
+        val tags = req.uiTags.map { it.trim().trim(',') }
+            .filter { it.isNotEmpty() && !META_TAG.matches(it) && !NEGATIVE_TAG.matches(it) }
             .distinctBy { it.lowercase() }.filterNot { saidAlready(said, it) }
         val list = tags.joinToString(", ")
-        return when {
+        val text = when {
             prompt.isEmpty() && list.isEmpty() -> if (lyrics(req.lyrics).isEmpty()) "instrumental" else ""
             prompt.isEmpty() -> list
             list.isEmpty() -> prompt
             else -> prompt + (if (prompt.last() in ".!?") " " else ". ") + list.replaceFirstChar { it.uppercase() } + "."
         }
+        return withInstrumental(text, req)
+    }
+
+    /** Tags Flash can't use: it has no negative prompt, and "no vocals" is what empty lyrics mean. */
+    private val NEGATIVE_TAG = Regex("""^(no|without|not)\s.*""", RegexOption.IGNORE_CASE)
+
+    /** An instrumental says so in its caption, as the release's guide asks. */
+    private fun withInstrumental(caption: String, req: CreateRequest): String = when {
+        caption.isEmpty() || sungLines(req.lyrics) > 0 || saidAlready(caption.lowercase(), "instrumental") -> caption
+        caption.last() in ".!?" -> "$caption Instrumental."
+        else -> "$caption, instrumental"
     }
 
     /** Whether the description already says [tag], as whole words ("vocals" is not in "vocalist"). */
@@ -178,4 +251,25 @@ object FlashEngine {
     /** One "key: value" line of the plan YAML the LM wrote, quotes trimmed. */
     fun planValue(plan: String, key: String): String? =
         Regex("""(?m)^\s*$key\s*:\s*(.+?)\s*$""").find(plan)?.groupValues?.get(1)?.trim('"', '\'', ' ')?.ifEmpty { null }
+
+    /** One plan value read as the YAML it is: folded lines joined, quotes removed. The caption spans several lines. */
+    fun planText(plan: String, key: String): String? {
+        val lines = plan.lines()
+        val at = lines.indexOfFirst { it.startsWith("$key:") }
+        if (at < 0) return null
+        val raw = (listOf(lines[at].substringAfter(':')) + lines.drop(at + 1).takeWhile { it.startsWith(" ") || it.isBlank() })
+            .map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+        val text = when {
+            raw.length > 1 && raw.first() == '\'' && raw.last() == '\'' -> raw.substring(1, raw.length - 1).replace("''", "'")
+            raw.length > 1 && raw.first() == '"' && raw.last() == '"' -> raw.substring(1, raw.length - 1).replace("\\\"", "\"")
+            else -> raw
+        }
+        return text.ifBlank { null }
+    }
+
+    /** The plan on one log line, so a wrong tempo or a rewritten description shows without opening the song. */
+    fun planNote(plan: String, locked: Boolean): String =
+        "Flash plan: " + listOf("bpm", "keyscale", "timesignature", "duration", "language")
+            .joinToString(", ") { "$it ${planText(plan, it) ?: "none"}" } +
+            " | description ${if (locked) "kept as written" else "rewritten by Flash"}: ${planText(plan, "caption") ?: "none"}"
 }

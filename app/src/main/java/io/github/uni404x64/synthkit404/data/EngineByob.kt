@@ -72,6 +72,28 @@ ENGINE FIELDS (inside "engine"):
 %MODELS%%FLASH%- Use only the values listed; the app rejects anything else and tells the user what it rejected and why. Booleans are true/false, numbers are numbers.
 """.trim()
 
+    // The same switch while Flash is the engine: only what Flash reads, so the bot isn't taught
+    // ACE-Step's steps, guidance and planner fields, which do nothing here.
+    private val FLASH_APPENDIX = """
+ADVANCED ENGINE OVERRIDES (the user turned these on for A/B tests; the engine is ACE Music Flash):
+- At the top level you may also set "seed" (int, -1 = random; use a FIXED seed like 404 for A/B tests) and "audio_format" ("wav" for listening tests, or "mp3").
+- "engine": an object with ONLY the engine fields you are changing. Settings stay on the phone between tests, so to undo a change set it back explicitly. "reset": true first resets every engine field to its default (also the engine, so add "engine_type": "acemusic").
+- Keep the song fields identical between blocks so only the engine differs. One test per block, each with its own "test_label".
+
+ENGINE FIELDS (inside "engine"):
+- "engine_type": "acemusic" (Flash, in use) or "acestep" (ACE-Step 1.5).
+- "lock_caption" (bool, default true): Flash's plan keeps "prompt" as written. false lets Flash rewrite it, which can drop instruments or change the style. A/B it on a fixed seed.
+- "abc" (bool, default false): the LM writes an ABC score before the music.
+- "flash_steps" (int 0-50, 0 = the engine's default), "redo" (12, 16 or 32), "lm_seed" (int, -1 = same as seed; leave it at -1 for normal use).
+- Sampling of the music codes, 0 or -1 = the release recipe: "flash_temperature" (0.05 to 2, release 1.0), "flash_top_k" (1 to 1000, release 100), "flash_top_p" (0.01 to 1, release 0.95), "flash_repetition_penalty" (1 to 2, release 1.2), "flash_penalty_window" (0 to 100 tokens, release 50; -1 = release).
+- "reuse_music_codes" (bool): true renders every next song from the newest Flash song's music codes, so "prompt" and "lyrics" are ignored and only the engine side changes. Set it back to false when the test is over.
+%HISSY%- "backend": %BACKENDS%. "threads" (int 1-8). "low_vram" (bool, one model resident at a time). "lm_device" ("same" | "cpu"), "decoder_device" ("cpu" | "same").
+- "vae_chunk" (int 16-2048) and "vae_overlap" (int 0-256): decoder tiles, default 96 / 16. Keep the overlap at 16 or more.
+- "no_flash_attention" (bool): plain attention, slower, same result.
+%HEXAGON%- "extra_env" (string): GGML_* and ACE_* variables only, "KEY=VALUE" separated by spaces. "" clears it.
+%MODELS%- Use only the values listed; the app rejects anything else and tells the user why. Booleans are true/false, numbers are numbers.
+""".trim()
+
     private const val STATE_HEADER = "\n\nENGINE SETTINGS ON THE PHONE WHEN THIS PROMPT WAS COPIED:\n"
 
     /**
@@ -86,6 +108,14 @@ ENGINE FIELDS (inside "engine"):
 - "hexagon_hostbuf" (bool): shared FastRPC host buffers; false for older drivers.
 - "hexagon_op_filter" (string regex, "" = none): ggml ops whose name matches stay on the CPU, e.g. "MUL_MAT".
 """.trimStart('\n') else ""
+        if (current.isFlash && opts.flash) {
+            fun pick(key: String, list: List<String>) = if (list.isEmpty()) "" else "- \"$key\": one of ${list.joinToString(", ") { "\"$it\"" }}.\n"
+            val text = FLASH_APPENDIX.replace("%BACKENDS%", backends).replace("%HEXAGON%", hexagon)
+                .replace("%HISSY%", if (opts.flashHissy.isEmpty()) "" else "- \"hissyfilter_strength\" (float 0 to 1.5, release 1, 0 = off): the de-hiss pass after the decoder.\n")
+                .replace("%MODELS%", pick("flash_lm_model", opts.flashLm) + pick("flash_dit_model", opts.flashDit) + pick("flash_decoder_model", opts.flashDecoder))
+            val all = snapshot(current, Backend.HEXAGON in opts.backends, true, opts.flashHissy.isNotEmpty())
+            return "\n\n" + text + STATE_HEADER + pretty.encodeToString(JsonObject.serializer(), flashSnapshot(all, current))
+        }
         val models = buildString {
             if (opts.ditModels.isNotEmpty()) append("- \"dit_model\": one of ${opts.ditModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
             if (opts.lmModels.isNotEmpty()) append("- \"lm_model\": one of ${opts.lmModels.joinToString(", ") { "\"$it\"" }}, or \"\" for the first one found.\n")
@@ -147,13 +177,23 @@ ENGINE FIELDS (inside "engine"):
         }
     }
 
+    private val ACE_STEP_ONLY = setOf("vae_device", "lm_on_cpu", "skip_lm", "clamp_fp16", "no_batch_cfg", "dit_model", "lm_model")
+
+    /** [snapshot] as Flash sees it: its own tiles, and none of ACE-Step's launch fields. */
+    private fun flashSnapshot(all: JsonObject, s: EngineSettings): JsonObject = buildJsonObject {
+        all.filterKeys { it !in ACE_STEP_ONLY }.forEach { (k, v) -> put(k, v) }
+        put("vae_chunk", s.flashVaeChunk)
+        put("vae_overlap", s.flashVaeOverlap)
+        put("lock_caption", s.flashLockCaption)
+    }
+
     val ENGINE_KEYS = setOf(
         "backend", "threads", "vaedevice", "vaechunk", "vaeoverlap", "lmoncpu", "skiplm", "noflashattention",
         "nofa", "clampfp16", "nobatchcfg", "hexagonprecision", "precision", "hexagonpowermode", "powermode",
         "hexagonhostbuf", "hostbuf", "hexagonopfilter", "opfilter", "extraenv", "env", "ditmodel", "lmmodel", "reset",
         "enginetype", "lowvram", "lmdevice", "decoderdevice", "flashlmmodel", "flashditmodel", "flashdecodermodel",
         "lmseed", "abc", "redo", "hissyfilterstrength", "flashsteps", "flashtemperature", "flashtopk", "flashtopp",
-        "flashrepetitionpenalty", "flashpenaltywindow", "reusemusiccodes",
+        "flashrepetitionpenalty", "flashpenaltywindow", "reusemusiccodes", "lockcaption",
     )
 
     fun norm(k: String) = k.lowercase().filter { it.isLetterOrDigit() }
@@ -272,6 +312,7 @@ ENGINE FIELDS (inside "engine"):
         }
         flag(arrayOf("lm_on_cpu")) { s = s.copy(lmOnCpu = it) }
         flag(arrayOf("reuse_music_codes")) { s = s.copy(flashReuseCodes = it) }
+        flag(arrayOf("lock_caption")) { s = s.copy(flashLockCaption = it) }
         flag(arrayOf("skip_lm")) { s = s.copy(skipLm = it) }
         flag(arrayOf("no_flash_attention", "no_fa")) { s = s.copy(noFlashAttention = it) }
         flag(arrayOf("clamp_fp16")) { s = s.copy(clampFp16 = it) }
@@ -353,6 +394,7 @@ ENGINE FIELDS (inside "engine"):
         if (a.flashPenalty != b.flashPenalty) add("Flash repetition penalty ${if (b.flashPenalty <= 0f) "auto" else "%.3f".format(b.flashPenalty)}")
         if (a.flashWindow != b.flashWindow) add("Flash penalty window ${if (b.flashWindow < 0) "auto" else b.flashWindow.toString()}")
         if (a.flashReuseCodes != b.flashReuseCodes) add("reuse music codes ${onOff(b.flashReuseCodes)}")
+        if (a.flashLockCaption != b.flashLockCaption) add("keep my description ${onOff(b.flashLockCaption)}")
         if (a.flashHissyStrength != b.flashHissyStrength) add("de-hiss ${if (b.flashHissyStrength <= 0f) "off" else "%.2f".format(b.flashHissyStrength)}")
     }
 

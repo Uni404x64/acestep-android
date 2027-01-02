@@ -255,13 +255,13 @@ class GenerationQueue(
                 val swap = job.flashDit != null && job.flashDit != keep
                 if (swap) settings.update { it.copy(flashDit = job.flashDit!!) }
                 try {
-                    runFlash(job, engine.ensureRunning(), started)
+                    runFlash(job, engine.ensureRunning(job.request.freshEngine), started)
                 } finally {
                     if (swap) settings.update { it.copy(flashDit = keep) }
                 }
                 return
             }
-            val client = modelsVisible(engine.ensureRunning())
+            val client = modelsVisible(engine.ensureRunning(job.request.freshEngine))
             val s = settings.value
             // DiT only: the Skip-LM switch, or a source-audio task (cover /
             // repaint / extend), which conditions on the source, not LM codes.
@@ -448,6 +448,10 @@ class GenerationQueue(
         }
     }
 
+    /** Short hash of a render, to tell at a glance whether two songs are the same to the last bit. */
+    private fun fingerprint(b: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(b).take(4).joinToString("") { "%02x".format(it) }
+
     private fun audioSeconds(f: File): Double? = runCatching {
         MediaMetadataRetriever().run {
             try {
@@ -578,6 +582,8 @@ class GenerationQueue(
         val seed = (replayIn?.get("seed")?.jsonPrimitive?.longOrNull)?.takeIf { it >= 0 }
             ?: job.request.seed.takeIf { it >= 0 } ?: Random.nextLong(0, Int.MAX_VALUE.toLong())
         val req = job.request.copy(seed = seed, pauseAfterDraft = false)
+        // Not an IOException of its own: that would read as an engine crash.
+        if (replayIn == null) FlashEngine.problem(req)?.let { throw EngineHttpException(400, it) }
         val steps = if (reused != null) s.flashSteps else req.steps
         val body = replayIn?.let { FlashEngine.rerender(it, steps, req.format, FlashEngine.hissyStrength(s)) } ?: FlashEngine.request(req, s, seed)
         engine.expectedCodes = replayIn
@@ -614,6 +620,8 @@ class GenerationQueue(
         val latent = parts.firstOrNull { it.name == "latent" }
         val took = System.currentTimeMillis() - started
         val plan = FlashEngine.str(replay, "plan")
+        val locked = replayIn == null && FlashEngine.lockCaption(req, s)
+        if (replayIn == null && plan.isNotBlank()) engine.note(FlashEngine.planNote(plan, locked))
         val extra = buildJsonObject {
             put("engine", io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC)
             FlashEngine.planValue(plan, "bpm")?.toDoubleOrNull()?.let { put("bpm", it.toInt()) }
@@ -621,7 +629,9 @@ class GenerationQueue(
             FlashEngine.planValue(plan, "duration")?.toDoubleOrNull()?.let { put("duration", it) }
             put("seed", seed)
             if (s.flashDit.isNotBlank()) put("flash_dit", s.flashDit)
-            put("steps", (body["steps"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: req.steps)
+            // 0 = the engine's default; ACE-Step's Tune steps don't apply here.
+            put("steps", (body["steps"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: 0)
+            if (replayIn == null) put("caption_locked", locked)
         }
         val track = saveTrack(req, body, null, Part(audio.contentType, "audio", audio.body), latent, job.backend, took, extra)
         replay?.let { runCatching { File(track.dir, FlashEngine.REPLAY_FILE).writeText(it.toString()) } }
@@ -652,7 +662,9 @@ class GenerationQueue(
         val req = job.request
         val s = settings.value
         val title = req.title.trim().ifEmpty { req.caption.trim().ifEmpty { "Untitled" } }.take(80)
-        val request = job.preset ?: job.flashReplay ?: req.toAceRequest(s.lmModel, s.ditModel)
+        val request = job.preset ?: job.flashReplay
+            ?: if (job.engine == io.github.uni404x64.synthkit404.data.EngineSettings.ENGINE_ACEMUSIC) FlashEngine.request(req, s, req.seed)
+            else req.toAceRequest(s.lmModel, s.ditModel)
         File(dir, "request.json").writeText(request.toString())
         writeMeta(dir, buildJsonObject {
             put(STATUS, STATUS_RUNNING)
@@ -737,7 +749,10 @@ class GenerationQueue(
             if (req.adapter.isNotBlank()) put("adapter", req.adapter)
         }
         // Flash: values its plan settled (bpm, key, length) and the engine name.
-        val metaAll = if (extra != null) JsonObject(meta + extra) else meta
+        // Same request, same seed, same fingerprint, unless the engine behaved differently.
+        val print = fingerprint(audio.body)
+        engine.note("Fingerprint: $print" + (latent?.let { ", latent ${fingerprint(it.body)}" }.orEmpty()))
+        val metaAll = JsonObject((if (extra != null) meta + extra else meta) + ("fingerprint" to JsonPrimitive(print)))
         File(dir, "meta.json").writeText(metaAll.toString())
         val bpmOut = extra?.get("bpm")?.jsonPrimitive?.intOrNull ?: bpm
         val keyOut = extra?.get("keyscale")?.jsonPrimitive?.contentOrNull ?: key

@@ -80,6 +80,10 @@ data class EngineSettings(
     val flashWindow: Int = -1,
     /** Render the next Flash songs from the newest Flash song's music codes (no LM pass). */
     val flashReuseCodes: Boolean = false,
+    /** Both engines: a new engine process for every song, so nothing in memory (or on the NPU) is left from the last one. */
+    val freshEngine: Boolean = true,
+    /** Flash keeps the description as written in its plan, instead of rewriting it (FlashEngine.lockCaption). */
+    val flashLockCaption: Boolean = true,
 ) {
     val isFlash: Boolean get() = engineType == ENGINE_ACEMUSIC
 
@@ -177,6 +181,8 @@ class AppSettings(context: Context) {
             flashPenalty = prefs.getFloat("flash_penalty", d.flashPenalty).takeIf { it.isFinite() } ?: 0f,
             flashWindow = prefs.getInt("flash_window", d.flashWindow),
             flashReuseCodes = prefs.getBoolean("flash_reuse_codes", d.flashReuseCodes),
+            freshEngine = prefs.getBoolean("fresh_engine", d.freshEngine),
+            flashLockCaption = prefs.getBoolean("flash_lock_caption", d.flashLockCaption),
         )
     }
 
@@ -246,6 +252,8 @@ class AppSettings(context: Context) {
             .putFloat("flash_penalty", s.flashPenalty)
             .putInt("flash_window", s.flashWindow)
             .putBoolean("flash_reuse_codes", s.flashReuseCodes)
+            .putBoolean("fresh_engine", s.freshEngine)
+            .putBoolean("flash_lock_caption", s.flashLockCaption)
             .putInt("settings_version", SETTINGS_VERSION)
             .apply()
     }

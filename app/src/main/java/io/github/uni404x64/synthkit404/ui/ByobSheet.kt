@@ -1,6 +1,7 @@
 package io.github.uni404x64.synthkit404.ui
 
 import io.github.uni404x64.synthkit404.data.EngineByob
+import io.github.uni404x64.synthkit404.data.FlashByob
 import io.github.uni404x64.synthkit404.engine.Backend
 import io.github.uni404x64.synthkit404.engine.EngineEnv
 import io.github.uni404x64.synthkit404.models.ModelRole
@@ -98,6 +99,12 @@ fun ByobSheet(onClose: () -> Unit) {
                 modifier = Modifier.weight(1f),
             )
         }
+        GhostButton("👋 Copy a warm-up (optional)", onClick = {
+            copyPlain(context, Byob.WARM_UPS.random())
+            toast("Send this first and let it answer. Then paste the AI prompt in the same chat.")
+        }, modifier = Modifier.fillMaxWidth())
+        DimText("Want better lyrics? Start a new chat, send the warm-up, let it answer, then paste the AI prompt and tell it to make " +
+            "this one good in your own words.")
         if (ui.byobEngine) DimText("⚙ Engine overrides are on (Settings → Under the hood): the prompt also teaches your AI the engine settings.")
         DimText(
             if (ui.byobIncludeSettings) "Iterate: your current prompt, lyrics, tags, duration, BPM, key, meter and language ride along. " +
@@ -149,6 +156,8 @@ data class ByobReport(
     val message: String,
     val blocks: Int = 1,
     val engineChanges: List<String> = emptyList(),
+    /** Flash: what will probably make the song come out wrong, though the block applied. */
+    val warnings: List<String> = emptyList(),
 ) {
     fun text(): String = buildString {
         append("SynthKit 404 BYOB report")
@@ -158,6 +167,7 @@ data class ByobReport(
         if (blocks > 1) append("ℹ ").append(blocks).append(" code blocks found, applied the first\n")
         applied.forEach { append("✓ ").append(it).append('\n') }
         rejected.forEach { (k, why) -> append("✗ ").append(k); if (why.isNotEmpty()) append(": ").append(why); append('\n') }
+        warnings.forEach { append("⚠ ").append(it).append('\n') }
         if (engineChanges.isNotEmpty()) append("Engine changes (next render): ").append(engineChanges.joinToString(", ")).append('\n')
     }.trimEnd()
 }
@@ -229,10 +239,14 @@ fun applyByobBlock(context: Context, raw: String, includeSettings: Boolean, engi
         topEngine.keys.forEach { rejected += it to "engine setting, $ENGINE_OFF" }
     }
 
-    // Song half, then keys nobody reads.
-    val song = Byob.apply(obj, app.workspace.value, includeSettings)
+    // Song half, then keys nobody reads. Flash has its own rules; a block that also switches the engine gets the new one's.
+    val flash = engineIn?.entries?.firstOrNull { norm(it.key) == "enginetype" }?.value?.toString()?.lowercase()
+        ?.let { "flash" in it || "music" in it } ?: app.settings.value.isFlash
+    val flashSong = if (flash) FlashByob.apply(obj, app.workspace.value, includeSettings) else null
+    // A whole new track starts clean on ACE-Step too: a BPM, key or metre the bot left out used to stay from the last song.
+    val song = flashSong?.song ?: Byob.apply(obj, app.workspace.value, includeSettings && !FlashByob.isNewTrack(obj))
     rejected += song.rejected
-    obj.keys.filter { k -> norm(k).let { it !in Byob.SONG_KEYS && it !in Byob.META_KEYS && it !in EngineByob.ENGINE_KEYS } }
+    obj.keys.filter { k -> norm(k).let { it !in Byob.SONG_KEYS && it !in Byob.META_KEYS && it !in EngineByob.ENGINE_KEYS && !(flash && it in FlashByob.META_KEYS) } }
         .forEach { rejected += it to "unknown key" }
 
     val applied = song.applied.toMutableList()
@@ -271,9 +285,11 @@ fun applyByobBlock(context: Context, raw: String, includeSettings: Boolean, engi
     val report = ByobReport(
         ok = true, label = label, applied = applied, rejected = rejected, blocks = blocks,
         message = "Applied", engineChanges = changes,
+        warnings = if (flash) FlashByob.check(song.workspace, app.settings.value, flashSong?.avoid.orEmpty()) else emptyList(),
     )
     app.engine.byobSummary = (label?.let { "\"$it\" " } ?: "") + "applied ${applied.size}, rejected ${rejected.size}" +
-        (if (rejected.isNotEmpty()) " (" + rejected.joinToString(", ") { it.first } + ")" else "")
+        (if (rejected.isNotEmpty()) " (" + rejected.joinToString(", ") { it.first } + ")" else "") +
+        (if (report.warnings.isNotEmpty()) ", warnings: " + report.warnings.joinToString(" | ") else "")
     ByobBanner.show(report)
     return report
 }

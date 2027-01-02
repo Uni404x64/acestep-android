@@ -1,0 +1,40 @@
+SynthKit 404: the text limit follows the model, not a round number.
+
+Upstream refuses a caption and lyrics past 4096 characters. That number comes from a
+plain prompt[:4096] in the reference code (acemusic/lm/contract.py), not from a size of
+the model: the LM's context is 24576 tokens, and a 5504 character block is 1363 tokens.
+The limit is now 12000 characters, a sanity check only.
+
+What does run out is the DiT's lyric condition, 2048 tokens: about 6300 to 8500
+characters of English and about 3400 to 3700 of Japanese, Korean or Chinese. It was cut in
+silence, for those languages even below 4096 characters. [Render] now says so.
+
+diff --git a/src/prompt.h b/src/prompt.h
+index 6cd32cd..124885a 100644
+--- a/src/prompt.h
++++ b/src/prompt.h
+@@ -37,7 +37,7 @@ static const char * const LM_MUSIC_START       = "\n\n";       // opens the musi
+ static const int          LM_CONTEXT           = 24576;        // tokens of the checkpoint, prefix plus generation
+ static const int          LM_MUSIC_CODES       = 32768;        // values a music code takes
+ static const int          LM_CODE_RATE         = 25;           // music codes per second
+-static const int          LM_USER_PROMPT_MAX   = 4096;         // code points of the caption and lyrics block
++static const int          LM_USER_PROMPT_MAX   = 12000;        // code points of the caption and lyrics block (4096 upstream)
+ static const int          LM_PLAN_CAPTION_MAX  = 2048;         // code points of a caption given to the plan
+ static const size_t       LM_PLAN_WIDTH        = 80;           // columns of a plan
+ static const double       LM_DURATION_MAX      = 600;          // seconds
+diff --git a/src/render.h b/src/render.h
+index cc4f7a3..559a80b 100644
+--- a/src/render.h
++++ b/src/render.h
+@@ -76,6 +76,11 @@ static bool render_conditions(DiT * dit, const BPETokenizer * tok, const DiTCond
+     const int        H      = dit->prompt.cfg.hidden_size;
+     std::vector<int> prompt = dit_condition_ids(tok, dit_prompt_text(c), DIT_PROMPT_LIMIT);
+     std::vector<int> lyric  = dit_condition_ids(tok, dit_lyric_text(c, dit->langid), DIT_LYRIC_LIMIT);
++    // dit_condition_ids cuts without a word: say what the DiT won't read
++    const int lyric_tokens = (int) bpe_encode(tok, dit_lyric_text(c, dit->langid)).size() + 2;
++    if (lyric_tokens > DIT_LYRIC_LIMIT) {
++        fprintf(stderr, "[Render] WARNING: lyric is %d tokens, the DiT reads the first %d\n", lyric_tokens, DIT_LYRIC_LIMIT);
++    }
+     out->P                  = (int) prompt.size();
+     out->L                  = (int) lyric.size();
+     out->prompt.resize((size_t) out->P * H);

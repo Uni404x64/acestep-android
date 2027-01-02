@@ -41,6 +41,10 @@ data class CreateRequest(
     val adapterScale: Float = 1f,
     /** Two-stage: stop after the LM and wait for the Stage 1 draft to be edited. */
     val pauseAfterDraft: Boolean = false,
+    /** This song's own "Fresh engine for every song", for the repeat test; null = the setting. */
+    val freshEngine: Boolean? = null,
+    /** Flash only: keep the description as written in the plan for this song; null = the Tune setting. */
+    val flashLock: Boolean? = null,
 ) {
     val usesSource: Boolean get() = sourcePath != null && taskType != "text2music"
 
@@ -62,6 +66,8 @@ data class CreateRequest(
         if (timeSignature.isNotBlank()) put("timesignature", timeSignature.substringBefore('/').trim())
         if (vocalLanguage.isNotBlank()) put("vocal_language", vocalLanguage)
         put("seed", seed)
+        // The server picks a random lm_seed when it isn't sent, so a typed seed alone never repeated a song.
+        if (seed >= 0) put("lm_seed", seed)
         // The 2B sftturbo50 GGUF has no is_turbo flag, so on auto the server would
         // run 50 steps at shift 1.0; send the turbo schedule it was made for.
         if (steps > 0) put("inference_steps", steps.coerceAtMost(100)) else if (turboFix) put("inference_steps", 8)

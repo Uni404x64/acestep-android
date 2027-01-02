@@ -40,6 +40,8 @@ data class LibraryItem(
     val status: String = "done",
     /** Why it stopped, for a cancelled or failed render. */
     val error: String = "",
+    /** Short hash of the audio: two songs with the same one are identical (Batch, Repeat test). */
+    val fingerprint: String = "",
 ) {
     val stopped: Boolean get() = status != "done"
     val isFlash: Boolean get() = engine == "acemusic"
@@ -207,6 +209,7 @@ class LibraryStore(private val dir: () -> File) {
             songTitle = meta.str("song_title").orEmpty(),
             status = status,
             error = meta.str(io.github.uni404x64.synthkit404.engine.ERROR).orEmpty(),
+            fingerprint = meta.str("fingerprint").orEmpty(),
         )
     }
 }

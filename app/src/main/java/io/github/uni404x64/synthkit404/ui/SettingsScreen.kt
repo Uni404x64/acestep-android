@@ -156,6 +156,17 @@ fun SettingsScreen(padding: PaddingValues, onOpenDiagnostics: () -> Unit, expert
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!expert) {
+                    ToggleRow("Fresh engine for every song", s.freshEngine) { v ->
+                        app.settings.update { it.copy(freshEngine = v) }
+                    }
+                    Text(
+                        "Every song gets the engine a just-opened app has, with nothing left from the last one. Adds a few " +
+                            "seconds per song. Batch → Repeat test shows whether your phone needs it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (!s.isFlash) {
                 Text("Audio decoder (VAE) runs on", style = MaterialTheme.typography.bodyMedium)
                 val vaeChoices = remember(selectable) {

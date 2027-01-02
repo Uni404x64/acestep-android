@@ -208,7 +208,7 @@ class FlashTest {
     @Test fun flashByobPromptIsFlashsOwn() {
         val ws = Workspace()
         assertTrue(Byob.prompt(false, ws, flash = true).startsWith("ACE Music Flash input."))
-        assertTrue(Byob.prompt(false, ws, flash = true).contains("[Verse 1 - short arrangement note]"))
+        assertTrue(Byob.prompt(false, ws, flash = true).contains("[Section - short note, short note]"))
         assertTrue(Byob.prompt(false, ws, flash = true).contains("\"\" = instrumental"))
         assertTrue(Byob.prompt(false, ws).startsWith("ACE-Step 1.5 input."))
         assertTrue(Byob.prompt(false, ws).contains("\"\" = the planner writes them"))

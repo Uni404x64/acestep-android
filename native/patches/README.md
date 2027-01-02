@@ -104,3 +104,13 @@ the activations back to the CPU. It changes the HTP opcode list, so
 `libggml-hexagon.so` and the `libggml-htp-v*.so` skels must come from one
 build: `build-hexagon.sh` applies `patches/ggml/` too, and the Hexagon cache key
 includes them.
+
+## ggml/0004-cpu-conv2d-winograd.patch
+
+Speed, `GGML_OP_CONV_2D` on the CPU only (`ggml_conv_2d_direct`). Flash's audio decoder is 98%
+CONV_2D there. Kernels 3 wide in F32 go through Winograd F(4, 3) along the width, half the
+multiplies; kernels with up to 4 output channels add scaled source rows instead of building
+im2col patches; im2col itself copies whole rows, 16 patches at a time (bit-identical).
+Against a double-precision reference the new paths are at 127 dB or better, on x86 and as
+ARMv8.6 code under qemu (F16 kernels: 74 dB). `ACE_CONV_WINOGRAD=0` turns Winograd off.
+ACE-Step's VAE has 7 and 1 wide kernels: only its last conv (2 outputs) and im2col change path.

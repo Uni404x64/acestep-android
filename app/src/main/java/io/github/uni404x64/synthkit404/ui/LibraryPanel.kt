@@ -427,6 +427,8 @@ private fun MoreDialog(item: LibraryItem, onClose: () -> Unit, onNewTake: (() ->
             MorePage.DETAILS -> {
                 KeyValue("Made", stamp(item.track.createdAt))
                 KeyValue("Seed", item.seed.toString())
+                if (item.fingerprint.isNotEmpty()) KeyValue("Fingerprint", item.fingerprint)
+                if (item.isFlash && item.flashReplay != null) KeyValue("Description", if (item.request["use_cot_caption"]?.toString() == "false") "Kept as written" else "Rewritten by Flash")
                 item.request["inference_steps"]?.let { KeyValue("Steps", it.toString()) }
                 if (item.track.backend.isNotBlank()) KeyValue("Engine", item.track.backend.uppercase())
                 if (item.track.tookMs > 0) KeyValue("Render time", "${item.track.tookMs / 1000}s")

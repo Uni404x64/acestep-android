@@ -1,0 +1,146 @@
+SynthKit 404: the audio decoder's conv kernels stay F32 on a CPU backend.
+
+Same change as patches/0005 made for ACE-Step's VAE. Upstream casts every kernel to F16, so each
+conv GEMM turned its patches to F16 and took ggml's row by row vec_dot_f16. In F32 they go through
+tinyBLAS, and ggml/0004's Winograd path applies. Costs 345 MB more weight RAM while the decoder is
+loaded. GPU and NPU keep F16. ACE_DECODER_WEIGHTS=f16|f32 forces one; the load log names it.
+
+diff --git a/src/audio-decoder.h b/src/audio-decoder.h
+index 51f8778..2ff70e5 100644
+--- a/src/audio-decoder.h
++++ b/src/audio-decoder.h
+@@ -118,6 +118,22 @@ struct AudioDecoderStage {
+ 
+ typedef std::vector<AudioDecoderStage> AudioDecoderStages;
+ 
++// SynthKit 404 (patches-acemusic/0013): type of the conv kernels. On a CPU backend F32, so every conv
++// GEMM runs F32 x F32 through tinyBLAS instead of turning each patch to F16 and taking the row by row
++// vec_dot_f16 path. GPU and NPU keep F16. ACE_DECODER_WEIGHTS=f16|f32 forces one.
++static enum ggml_type audio_decoder_kernel_type(ggml_backend_t backend) {
++    if (const char * e = getenv("ACE_DECODER_WEIGHTS")) {
++        if (!strcmp(e, "f16")) {
++            return GGML_TYPE_F16;
++        }
++        if (!strcmp(e, "f32")) {
++            return GGML_TYPE_F32;
++        }
++    }
++    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++    return dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU ? GGML_TYPE_F32 : GGML_TYPE_F16;
++}
++
+ // type is F32 or F16: kernels and matrices are cast to F16 here
+ static void audio_decoder_stage(AudioDecoderStages &       stages,
+                                 struct ggml_tensor **      slot,
+@@ -166,16 +182,18 @@ static void audio_decoder_stage_snake(AudioDecoderStages &  stages,
+ static void audio_decoder_stage_linear(AudioDecoderStages &  stages,
+                                        struct ggml_tensor ** slot,
+                                        const GGUFModel &     gf,
+-                                       const std::string &   name) {
++                                       const std::string &   name,
++                                       enum ggml_type        wt) {
+     AudioDecoderSource s = audio_decoder_source(gf, name);
+-    audio_decoder_stage(stages, slot, GGML_TYPE_F16, 1, 1, s.ne[0], s.ne[1], audio_decoder_copy(s, s.ne[0] * s.ne[1]));
++    audio_decoder_stage(stages, slot, wt, 1, 1, s.ne[0], s.ne[1], audio_decoder_copy(s, s.ne[0] * s.ne[1]));
+ }
+ 
+ // Conv weight (OC, KT, KF, IC) -> F16 [KT, KF, IC, OC]
+ static void audio_decoder_stage_conv(AudioDecoderStages &  stages,
+                                      struct ggml_tensor ** slot,
+                                      const GGUFModel &     gf,
+-                                     const std::string &   name) {
++                                     const std::string &   name,
++                                     enum ggml_type        wt) {
+     AudioDecoderSource s  = audio_decoder_source(gf, name);
+     const int64_t      ic = s.ne[0], kf = s.ne[1], kt = s.ne[2], oc = s.ne[3];
+     std::vector<float> d((size_t) (kt * kf * ic * oc));
+@@ -188,7 +206,7 @@ static void audio_decoder_stage_conv(AudioDecoderStages &  stages,
+             }
+         }
+     }
+-    audio_decoder_stage(stages, slot, GGML_TYPE_F16, kt, kf, ic, oc, d);
++    audio_decoder_stage(stages, slot, wt, kt, kf, ic, oc, d);
+ }
+ 
+ // The kernel of a ConvTranspose2d is max(3, 2 * stride): an odd kernel is a stride of 1
+@@ -210,7 +228,8 @@ static int audio_decoder_stride(int64_t kernel) {
+ static void audio_decoder_stage_conv_t(AudioDecoderStages &  stages,
+                                        struct ggml_tensor ** slot,
+                                        const GGUFModel &     gf,
+-                                       const std::string &   name) {
++                                       const std::string &   name,
++                                       enum ggml_type        wt) {
+     AudioDecoderSource s  = audio_decoder_source(gf, name);
+     const int64_t      ic = s.ne[0], kf = s.ne[1], kt = s.ne[2], oc = s.ne[3];
+     const int64_t      st = audio_decoder_stride(kt), sf = audio_decoder_stride(kf);
+@@ -234,7 +253,7 @@ static void audio_decoder_stage_conv_t(AudioDecoderStages &  stages,
+             }
+         }
+     }
+-    audio_decoder_stage(stages, slot, GGML_TYPE_F16, tt, tf, ic, st * sf * oc, d);
++    audio_decoder_stage(stages, slot, wt, tt, tf, ic, st * sf * oc, d);
+ }
+ 
+ // Bias [C] -> [1, 1, C], plus a second bias of the same size when named
+@@ -271,17 +290,20 @@ static bool audio_decoder_load(AudioDecoder * m, const char * path, ggml_backend
+ 
+     // Phase 1: rearrange the release tensors, shapes come from the GGUF. A block
+     // stages its snake factors once per channel count it is applied to.
++    BackendPair bp = reference ? BackendPair{ reference, reference, false } :
++                                 backend_init("AudioDecoder", BACKEND_LANE_AUDIO);
++    const enum ggml_type wt = audio_decoder_kernel_type(bp.backend);
+     AudioDecoderStages stages;
+     std::string        pfx = "bottleneck_block";
+     audio_decoder_stage_snake(stages, &m->sa1, gf, pfx + ".act.alpha", 1);
+     audio_decoder_stage_snake(stages, &m->sb1, gf, pfx + ".act.inverse_beta", 1);
+-    audio_decoder_stage_linear(stages, &m->l1w, gf, pfx + ".conv1.weight");
++    audio_decoder_stage_linear(stages, &m->l1w, gf, pfx + ".conv1.weight", wt);
+     audio_decoder_stage_bias(stages, &m->l1b, gf, pfx + ".conv1.bias");
+     audio_decoder_stage_snake(stages, &m->sa2, gf, pfx + ".act2.alpha", 1);
+     audio_decoder_stage_snake(stages, &m->sb2, gf, pfx + ".act2.inverse_beta", 1);
+-    audio_decoder_stage_linear(stages, &m->l2w, gf, pfx + ".conv2.weight");
++    audio_decoder_stage_linear(stages, &m->l2w, gf, pfx + ".conv2.weight", wt);
+     audio_decoder_stage_bias(stages, &m->l2b, gf, pfx + ".conv2.bias");
+-    audio_decoder_stage_linear(stages, &m->skw, gf, pfx + ".shortcut.weight");
++    audio_decoder_stage_linear(stages, &m->skw, gf, pfx + ".shortcut.weight", wt);
+     audio_decoder_stage_bias(stages, &m->skb, gf, pfx + ".shortcut.bias");
+ 
+     for (int i = 0; i < AUDIO_DECODER_BLOCKS; i++) {
+@@ -295,13 +317,13 @@ static bool audio_decoder_load(AudioDecoder * m, const char * path, ggml_backend
+         audio_decoder_stage_snake(stages, &b.sb_in, gf, pfx + ".act.inverse_beta", c1.ne[0]);
+         audio_decoder_stage_snake(stages, &b.sa_mid, gf, pfx + ".act.alpha", c1.ne[3]);
+         audio_decoder_stage_snake(stages, &b.sb_mid, gf, pfx + ".act.inverse_beta", c1.ne[3]);
+-        audio_decoder_stage_conv(stages, &b.c1w, gf, pfx + ".conv1.weight");
++        audio_decoder_stage_conv(stages, &b.c1w, gf, pfx + ".conv1.weight", wt);
+         audio_decoder_stage_bias(stages, &b.c1b, gf, pfx + ".conv1.bias");
+-        audio_decoder_stage_conv_t(stages, &b.ctw, gf, pfx + ".transposed_conv.weight");
+-        audio_decoder_stage_linear(stages, &b.skw, gf, pfx + ".projection.weight");
++        audio_decoder_stage_conv_t(stages, &b.ctw, gf, pfx + ".transposed_conv.weight", wt);
++        audio_decoder_stage_linear(stages, &b.skw, gf, pfx + ".projection.weight", wt);
+         audio_decoder_stage_bias(stages, &b.skb, gf, pfx + ".projection.bias", pfx + ".transposed_conv.bias");
+     }
+-    audio_decoder_stage_conv(stages, &m->c2w, gf, "output_conv.weight");
++    audio_decoder_stage_conv(stages, &m->c2w, gf, "output_conv.weight", wt);
+     audio_decoder_stage_bias(stages, &m->c2b, gf, "output_conv.bias");
+     m->bins = (int) audio_decoder_source(gf, "pre_split_block.act.alpha").ne[0];
+ 
+@@ -313,8 +335,6 @@ static bool audio_decoder_load(AudioDecoder * m, const char * path, ggml_backend
+     }
+     m->path        = path;
+     m->reference   = reference != NULL;
+-    BackendPair bp = reference ? BackendPair{ reference, reference, false } :
+-                                 backend_init("AudioDecoder", BACKEND_LANE_AUDIO);
+     m->backend     = bp.backend;
+     m->cpu_backend = bp.cpu_backend;
+     m->sched       = backend_sched_new(bp, AUDIO_DECODER_GRAPH_NODES);
+@@ -324,8 +344,8 @@ static bool audio_decoder_load(AudioDecoder * m, const char * path, ggml_backend
+         exit(1);
+     }
+     ggml_backend_buffer_set_usage(m->buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+-    fprintf(stderr, "[AudioDecoder] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
+-            (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
++    fprintf(stderr, "[AudioDecoder] Backend: %s, Weight buffer: %.1f MB, conv weights %s\n", ggml_backend_name(m->backend),
++            (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024), ggml_type_name(wt));
+ 
+     // Phase 3: upload
+     for (AudioDecoderStage & s : stages) {

@@ -1,6 +1,7 @@
 package io.github.uni404x64.synthkit404.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.uni404x64.synthkit404.SynthKitApp
 import io.github.uni404x64.synthkit404.data.Batch
+import io.github.uni404x64.synthkit404.engine.FlashEngine
 import io.github.uni404x64.synthkit404.ui.theme.Mono
 
 /**
@@ -46,11 +48,13 @@ fun BatchSheet(onClose: () -> Unit) {
 
     fun toast(m: String) = Toast.makeText(context, m, Toast.LENGTH_LONG).show()
 
-    val plan = remember(mode, prompts, count, blocks, ws) {
+    val plan = remember(mode, prompts, count, blocks, ws, settings) {
         when (mode) {
             0 -> Batch.prompts(ws, prompts)
             1 -> Batch.seeds(ws, count)
-            else -> Batch.byob(ws, blocks)
+            3 -> Batch.lockTest(ws)
+            4 -> Batch.repeatTest(ws)
+            else -> Batch.byob(ws, blocks, flash = settings.takeIf { it.isFlash })
         }
     }
 
@@ -59,6 +63,8 @@ fun BatchSheet(onClose: () -> Unit) {
         if (settings.isFlash) {
             val miss = flashMissing()
             if (miss.isNotEmpty()) { toast("Flash needs: ${miss.joinToString()}. Import the GGUFs in Settings → Engine and models."); return }
+            plan.items.forEach { item -> FlashEngine.problem(item.workspace.toRequest())?.let { toast("${item.label}: $it"); return } }
+            if (mode >= 3 && settings.flashReuseCodes) { toast("Turn off Reuse the last song's music in Tune first"); return }
         } else {
             plan.items.firstNotNullOfOrNull { it.workspace.sourceProblem() }?.let { toast(it); return }
             val missing = app.models.missingRoles()
@@ -66,7 +72,7 @@ fun BatchSheet(onClose: () -> Unit) {
         }
         plan.items.forEach { item ->
             val w = if (settings.isFlash) item.workspace.copy(mode = "text2music", adapter = "") else item.workspace
-            app.queue.submit(w.toRequest())
+            app.queue.submit(w.toRequest().copy(flashLock = item.flashLock, freshEngine = item.freshEngine))
         }
         toast("🧺 Queued ${plan.items.size} songs. They render one after another; finished ones land in the Library.")
         onClose()
@@ -80,10 +86,12 @@ fun BatchSheet(onClose: () -> Unit) {
             "Queue ${Batch.MIN} to ${Batch.MAX} songs at once. They render one after another with the screen off, " +
                 "using the settings you have now. Each song gets its own fixed seed.",
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill("Prompts", mode == 0, { mode = 0 })
             Pill("Seed sweep", mode == 1, { mode = 1 })
             Pill("BYOB blocks", mode == 2, { mode = 2 })
+            if (settings.isFlash) Pill("Lock test", mode == 3, { mode = 3 })
+            Pill("Repeat test", mode == 4, { mode = 4 })
         }
         when (mode) {
             0 -> {
@@ -109,6 +117,12 @@ fun BatchSheet(onClose: () -> Unit) {
                     (Batch.MIN..Batch.MAX).forEach { n -> Pill("$n", count == n, { count = n }) }
                 }
             }
+            4 -> DimText("The same song and seed three times: on a new engine, on that used engine, and on a new one. " +
+                "Library → More → Details shows a fingerprint for each. All three the same: the engine is clean. " +
+                "Only the 2nd different: the engine carries something over from song to song.")
+            3 -> DimText("The current song on two seeds, twice each: once with your description kept as written, once with " +
+                "Flash's own rewrite. The names don't say which is which. Pick the better one of each pair by ear, then look in " +
+                "Library → More → Details and log.")
             else -> {
                 DimText("Ask your AI for several versions (one ```json block each) and paste them all here. " +
                     "Song fields apply on a blank slate; engine fields are skipped in a batch.")
