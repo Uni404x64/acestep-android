@@ -71,7 +71,8 @@ object HybridFiles {
             val name = displayName(context, uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
             withContext(Dispatchers.Main) { progress("Copying ${i + 1} of ${uris.size}: $name") }
             try {
-                val target = m.targetFor(name) ?: run { lines += "✗ $name: not a .gguf, .json or .tiktoken file, skipped"; continue }
+                val target = m.targetFor(name)
+                if (target == null) { lines += "✗ $name: not a .gguf, .json or .tiktoken file, skipped"; continue }
                 target.parentFile?.mkdirs()
                 val part = File(target.parentFile, target.name + ".part")
                 context.contentResolver.openInputStream(uri)!!.use { inp -> part.outputStream().use { inp.copyTo(it, 1 shl 20) } }
